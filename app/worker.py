@@ -18,6 +18,8 @@ from .i18n import tr
 
 log = logging.getLogger("shrinkarr.worker")
 
+CANCEL_GRACE = 10  # seconds ffmpeg gets to stop after SIGTERM when a job is cancelled
+
 
 class Skip(Exception):
     """Not an error, but the original stays (for example too little gain)."""
@@ -165,6 +167,14 @@ class Worker:
             proc = self.proc.get("proc")
             if proc and proc.returncode is None:
                 proc.terminate()
+                # A decoder stuck in a loop ignores SIGTERM (#20); after a grace period ffmpeg gets SIGKILL.
+                asyncio.get_running_loop().call_later(CANCEL_GRACE, self._kill, proc)
+
+    @staticmethod
+    def _kill(proc):
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                proc.kill()
 
     # --- one job --------------------------------------------------------------
 

@@ -50,5 +50,29 @@ class Stall(unittest.TestCase):
         self.assertEqual(res["frame"], "1")
 
 
+class Cancel(unittest.TestCase):
+    def test_kill_when_sigterm_is_ignored(self):
+        from app import worker
+
+        async def go():
+            # like the hanging decoder: SIGTERM does nothing
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                                      "print('ready', flush=True)\ntime.sleep(60)",
+                stdout=asyncio.subprocess.PIPE)
+            await proc.stdout.readline()
+            w = worker.Worker()
+            w.current, w.proc = 1, {"proc": proc}
+            start = time.monotonic()
+            with mock.patch.object(worker, "CANCEL_GRACE", 0.5):
+                w.cancel(1)
+                await asyncio.wait_for(proc.wait(), 10)
+            return time.monotonic() - start, proc.returncode
+
+        took, code = asyncio.run(go())
+        self.assertLess(took, 5)
+        self.assertEqual(code, -9)
+
+
 if __name__ == "__main__":
     unittest.main()
