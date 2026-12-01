@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.7
 
 - **A hanging conversion no longer holds up the queue:** when ffmpeg makes no progress (frames, time and output size stay the same) for 5 minutes, it is stopped. A hanging hardware decoder (seen with `h264_qsv` on an old 540p file) kept ffmpeg alive without output or an exit code, so the job stayed at 0% forever, also after a restart. Now the conversion is tried again with software decoding, and if that hangs too, the job fails with *ffmpeg made no progress for 5 minutes* and the next one starts. The time can be changed with `FFMPEG_STALL_TIMEOUT` (seconds, `0` turns it off). (#20)
 - **Cancel** now also stops a hanging conversion: ffmpeg gets 10 seconds after the stop signal, and is then killed. Before, a decoder stuck in a loop ignored the signal, so *Cancel* did nothing and the job kept running. (#20)
