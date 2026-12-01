@@ -5,9 +5,11 @@ import os
 import re
 import statistics
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import config, db, encoders
+from .i18n import tr
 
 # Codecs that are already efficient: never re-encode.
 EFFICIENT = {"hevc", "av1", "vp9", "vvc"}
@@ -512,13 +514,44 @@ class FFmpegError(RuntimeError):
         self.log = log
 
 
-async def run_ffmpeg(cmd: list[str], on_progress=None, proc_holder: dict | None = None) -> dict:
-    """Runs ffmpeg; returns the last progress values and the tail of stderr."""
+def _progress_marks(block: dict) -> tuple[int, int, int]:
+    """(frame, out_time_us, total_size) of a -progress block; "N/A" counts as 0."""
+    def num(k):
+        try:
+            return int(block.get(k) or 0)
+        except ValueError:
+            return 0
+    return num("frame"), num("out_time_us"), num("total_size")
+
+
+async def run_ffmpeg(cmd: list[str], on_progress=None, proc_holder: dict | None = None,
+                     stall_timeout: float | None = None) -> dict:
+    """Runs ffmpeg; returns the last progress values and the tail of stderr.
+
+    ffmpeg is killed when frames, time and output size all stay the same for `stall_timeout` seconds
+    (default config.FFMPEG_STALL_TIMEOUT, 0 = never): a hanging decoder (seen with h264_qsv on some
+    files) keeps ffmpeg alive without output, so neither an exit code nor an error ever comes.
+    """
+    if stall_timeout is None:
+        stall_timeout = config.FFMPEG_STALL_TIMEOUT
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE)
     if proc_holder is not None:
         proc_holder["proc"] = proc
     tail: list[str] = []
+    marks = (0, 0, 0)
+    last_move = time.monotonic()
+    stalled = False
+
+    async def watchdog():
+        nonlocal stalled
+        while proc.returncode is None:
+            await asyncio.sleep(min(10.0, stall_timeout / 4))
+            if proc.returncode is None and time.monotonic() - last_move > stall_timeout:
+                stalled = True
+                with suppress(ProcessLookupError):
+                    proc.kill()  # SIGKILL: a decoder stuck in a loop doesn't react to SIGTERM
+                return
 
     async def read_err():
         async for line in proc.stderr:
@@ -527,6 +560,7 @@ async def run_ffmpeg(cmd: list[str], on_progress=None, proc_holder: dict | None 
                 del tail[:20]
 
     err_task = asyncio.create_task(read_err())
+    dog = asyncio.create_task(watchdog()) if stall_timeout > 0 else None
     block: dict = {}
     last: dict = {}
     async for raw in proc.stdout:
@@ -536,13 +570,20 @@ async def run_ffmpeg(cmd: list[str], on_progress=None, proc_holder: dict | None 
         k, v = line.split("=", 1)
         block[k] = v
         if k == "progress":
+            now_marks = _progress_marks(block)
+            if any(n > o for n, o in zip(now_marks, marks)):
+                marks, last_move = now_marks, time.monotonic()
             last = dict(block)
             if on_progress:
                 await on_progress(last)
             block = {}
     await proc.wait()
     await err_task
+    if dog:
+        dog.cancel()
     log = "\n".join(tail[-40:])
+    if stalled:
+        raise FFmpegError(tr("ffmpeg_stalled", minutes=f"{stall_timeout / 60:g}"), log)
     if proc.returncode != 0:
         lines = [ln for ln in tail if ln and not ln.startswith(("libva info", "  "))]
         raise FFmpegError(lines[-1] if lines else f"ffmpeg exited with code {proc.returncode}", log)

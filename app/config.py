@@ -21,6 +21,9 @@ FFMPEG = env("FFMPEG", "ffmpeg")
 FFPROBE = env("FFPROBE", "ffprobe")
 VAINFO = env("VAINFO", "/usr/lib/jellyfin-ffmpeg/vainfo")
 PORT = int(env("PORT", "8080"))
+# Seconds without any progress (frames, time or output size) after which ffmpeg is stopped; 0 turns it off.
+# A hardware decoder can hang on a file without ever exiting, which would hold up the queue forever.
+FFMPEG_STALL_TIMEOUT = int(env("FFMPEG_STALL_TIMEOUT", "300") or 0)
 
 # Quality presets. `q` per encoder; calibrated for hevc_qsv on an Intel UHD 770 with VMAF:
 # 1080p WEB H.264 at 9.8 Mbps -> q19 4.8 Mbps (VMAF 95), q21 3.9 (93), q24 ~2.6 (89).
