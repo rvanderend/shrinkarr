@@ -102,7 +102,7 @@ async function renderLibrary() {
       <section class="ringcard" id="lib-stats" aria-label="${t('lib.storage')}"></section>
       <div class="lib-controls">
         <div class="lib-search">
-          <label class="field">${I.search}<input id="q" type="search" placeholder="${t('lib.search')}" aria-label="${t('lib.searchLabel')}" value="${esc(f.q)}" autocomplete="off"></label>
+          <label class="field lg">${I.search}<input id="q" type="search" placeholder="${t('lib.search')}" aria-label="${t('lib.searchLabel')}" value="${esc(f.q)}" autocomplete="off"></label>
           <button class="icon-btn lg ${S.selecting ? 'on' : ''}" id="select-btn" aria-label="${t('lib.select')}" title="${t('lib.select')}">${I.select}</button>
           <button class="icon-btn lg" id="refresh-btn" aria-label="${t('lib.refresh')}" title="${t('lib.refreshTitle')}">${I.refresh}</button>
         </div>
@@ -307,7 +307,7 @@ function tileHtml(i) {
     <div class="poster">
       <div class="ph">${esc(i.title)}</div>
       ${i.poster ? `<img loading="lazy" src="${i.poster}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
-      <div class="tags"><span class="badge ${isHevc ? 'hevc' : ''}">${esc(i.codec)}</span><span class="badge">${esc(i.resolution)}</span></div>
+      <div class="tags"><span class="badge ${isHevc ? 'good' : ''}">${esc(i.codec)}</span><span class="badge">${esc(i.resolution)}</span></div>
       <div class="shade"><span class="num">${bytes(i.size)}</span>${eff ? '' : `<span class="num">−${pct}%</span>`}</div>
       <div class="check">${I.check}</div>
       <div class="ov-slot">${overlayHtml(i.key)}</div>
@@ -316,7 +316,7 @@ function tileHtml(i) {
       <div class="title">${esc(i.title)}</div>
       <div class="sub">${sub}${partial}</div>
       ${eff ? '' : `<div class="sizes num"><span>${bytes(i.size)}</span><span class="arrow">→</span><span class="good">~${bytes(i.estSize)}</span></div>
-      <div class="savebar"><i style="width:${Math.max(3, 100 - pct)}%"></i></div>`}
+      <div class="meter thin"><i style="width:${Math.max(3, 100 - pct)}%"></i></div>`}
       <div class="foot">${foot}</div>
     </div>
   </div>`;
@@ -500,12 +500,12 @@ function renderDetail() {
         const c = files.filter((f) => f.convertible && !f.job);
         const allOn = c.length && c.every((f) => sel.has(f.fileId));
         const sz = files.reduce((a, f) => a + f.size, 0);
-        return `<details class="card season" ${seasons.size === 1 ? 'open' : ''}>
+        return `<details class="card fold" ${seasons.size === 1 ? 'open' : ''}>
           <summary>${I.chev.replace('<svg', '<svg class="chev"')}
             <input type="checkbox" class="cb" data-season="${s}" ${allOn ? 'checked' : ''} ${c.length ? '' : 'disabled'} onclick="event.stopPropagation()" aria-label="${s === 0 ? t('detail.specials') : t('detail.season', { n: s })}">
             ${s === 0 ? t('detail.specials') : t('detail.season', { n: s })}
             <span class="right num">${t('tile.eps', { n: files.length })} · ${bytes(sz)}${c.length ? '' : ' · ' + t('tile.efficient').toLowerCase()}</span></summary>
-          <div class="files">${files.map((f) => `
+          <div class="body">${files.map((f) => `
             <label class="file">
               <input type="checkbox" class="cb" data-file="${f.fileId}" ${sel.has(f.fileId) ? 'checked' : ''} ${f.convertible && !f.job ? '' : 'disabled'}>
               <div style="min-width:0"><div class="name">${esc(f.label)}</div>
@@ -517,7 +517,7 @@ function renderDetail() {
   }
 
   const hist = d.history?.length ? `<div class="section-title">${t('detail.history')}</div><div class="card">${d.history.map((h) => `
-    <div class="hrow"><div><div class="t">${esc(h.subtitle || d.title)}</div><div class="s">${esc(h.message || '')} · ${when(h.finished)}</div></div>
+    <div class="list-row"><div><div class="t">${esc(h.subtitle || d.title)}</div><div class="s">${esc(h.message || '')} · ${when(h.finished)}</div></div>
     <div class="r">${h.status === 'done' ? `<span class="num">${bytes(h.size_before)} → ${bytes(h.size_after)}</span>` : statusBadge(h.status)}</div></div>`).join('')}</div>` : '';
 
   $('#drawer').innerHTML = `
@@ -541,7 +541,7 @@ function renderDetail() {
           <div><div class="label">${t('detail.saving')}</div><div class="value num">${pct}%</div></div>
           <div><div class="label">${t('detail.time')}</div><div class="value num">~${dur(secs)}</div></div>
         </div>
-        <div class="compare"><i style="width:${size ? Math.max(2, (est / size) * 100) : 0}%"></i></div>
+        <div class="meter"><i style="width:${size ? Math.max(2, (est / size) * 100) : 0}%"></i></div>
         <div class="note">${d.sampled ? `${icon('flask', 15)} ${t('detail.sampled')}` : (S.lib?.learned ? t('detail.roughLearned') : t('detail.rough'))}</div>
         <div class="actions">
           ${queuedOnly ? `<button class="btn lg" disabled>${conv.some((f) => f.job.status === 'running') ? t('detail.running') : t('detail.queued')}</button>`
@@ -592,9 +592,9 @@ function renderDetail() {
 }
 function renderDetailKeepScroll() {
   const dr = $('#drawer'), top = dr.scrollTop;
-  const open = $$('details.season', dr).map((x) => x.open);
+  const open = $$('details.fold', dr).map((x) => x.open);
   renderDetail();
-  $$('details.season', dr).forEach((x, i) => { if (open[i] != null) x.open = open[i]; });
+  $$('details.fold', dr).forEach((x, i) => { if (open[i] != null) x.open = open[i]; });
   dr.scrollTop = top;
 }
 
@@ -717,7 +717,7 @@ function drawHistory() {
       <div class="card stat"><div class="label">${t('hist.failed')}</div><div class="value num">${tt.failed}</div><div class="sub">${t('hist.kept')}</div></div>
     </div>
     ${J.recent.length ? `<div class="card">${J.recent.map((j) => `
-      <div class="hrow">
+      <div class="list-row">
         <div style="min-width:0"><div class="t">${esc(j.title)} ${statusBadge(j.status)} ${autoBadge(j)}</div>
           <div class="s">${esc(j.subtitle)} · ${when(j.finished)} · ${presetLabel(j.preset)}</div>
           ${j.message ? `<div class="s" style="color:${j.status === 'done' ? 'var(--good)' : j.status === 'failed' ? 'var(--bad)' : 'var(--muted)'}">${esc(j.message)}</div>` : ''}
@@ -728,7 +728,7 @@ function drawHistory() {
           <div class="btns" style="margin-top:4px">
             ${!['done', 'redownload'].includes(j.status) ? `<button class="btn sm ghost" data-retry="${j.id}" title="${t('hist.retry')}" aria-label="${t('hist.retry')}">${I.retry}</button>` : ''}
             <button class="btn sm ghost" data-del="${j.id}" title="${t('hist.remove')}" aria-label="${t('hist.remove')}">${I.trash}</button></div></div>
-        ${j.status === 'failed' && j.stage !== 'damaged' ? `<details data-log="${j.id}"><summary class="s" style="cursor:pointer">${t('hist.log')}</summary><pre>${t('common.loading')}</pre></details>` : ''}
+        ${j.status === 'failed' && j.stage !== 'damaged' ? `<details data-log="${j.id}"><summary class="s" style="cursor:pointer">${t('hist.log')}</summary><pre class="log">${t('common.loading')}</pre></details>` : ''}
       </div>`).join('')}</div>` : `<div class="empty">${I.inbox}<p>${t('hist.empty')}</p></div>`}`;
   root.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;

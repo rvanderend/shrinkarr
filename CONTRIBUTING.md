@@ -13,6 +13,7 @@ Pull requests are welcome. Shrinkarr is licensed under the [PolyForm Strict Lice
 A few guidelines:
 
 - Keep the code in the style of the surrounding code; the web UI has no build step and no dependencies.
+- The look comes from [Designarr](https://github.com/svdtoorren/designarr), the shared design system, vendored in `app/static/vendor/designarr` (version in `VERSION` there). Use its components and tokens; `app/static/app.css` only has what is specific to Shrinkarr. A component other apps could use belongs in Designarr. Update with `scripts/designarr-update.sh vX.Y.Z`.
 - Every text in the UI goes through `t()` and exists in both languages in `app/static/i18n.js`. Texts the server stores or sends are in `app/i18n.py`.
 - Test a change on a real conversion before you open the pull request, and describe how you tested it.
 - Don't change what happens to a user's files (verification, replacing) without explaining why it is still safe.

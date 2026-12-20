@@ -183,7 +183,7 @@ function meter(label, pct, sub = '') {
   const v = pct == null ? null : Math.round(pct);
   return `<div><div class="srow" style="justify-content:space-between;margin:0"><b>${label}</b>
     <span class="num">${v == null ? '–' : v + '%'}${sub ? ` <span class="muted">${sub}</span>` : ''}</span></div>
-    <div class="diskbar"><i style="width:${v || 0}%;background:var(--grad)"></i></div></div>`;
+    <div class="meter solid"><i style="width:${v || 0}%;background:var(--grad)"></i></div></div>`;
 }
 function throttleHtml(list) {
   if (!list?.length) return `<div class="value" style="font-size:15px">${t('gpu.no')}</div>`;
@@ -282,7 +282,7 @@ function authHtml(s, enabled, key) {
     </div>
     <div class="srow"><button class="btn sm primary" id="a-save">${t('common.save')}</button><span id="a-res"></span></div>
     <h4>${t('set.apiKeyOwn')}</h4><p class="help">${t('set.apiKeyHelp')}</p>
-    <div class="hook-urls"><div class="mono hook-url"><b>X-Api-Key</b> <span id="a-key">${esc(key)}</span>
+    <div class="hook-urls"><div class="mono copy-row"><b>X-Api-Key</b> <span id="a-key">${esc(key)}</span>
       <button class="btn sm ghost" id="a-key-copy" data-copy="${esc(key)}" aria-label="${t('set.copy')}" title="${t('set.copy')}">${I.copy}</button></div></div>
     <div class="srow"><button class="btn sm" id="a-key-new">${I.refresh} ${t('set.apiKeyNew')}</button></div>`;
 }
@@ -319,11 +319,11 @@ export async function renderSettings(S) {
   const roots = lib?.roots || [];
   const dot = (ok) => `<span class="dot ${ok === true ? 'ok' : ok === false ? 'no' : ''}"></span>`;
   const disk = (d, label) => (d ? `<div><div class="srow" style="justify-content:space-between;margin:0"><b>${label}</b><span class="muted num">${t('set.diskFree', { free: bytes(d.free), total: bytes(d.total) })}</span></div>
-    <div class="diskbar"><i style="width:${(1 - d.free / d.total) * 100}%"></i></div><div class="ff-h mono">${esc(d.path)}</div></div>` : '');
+    <div class="meter solid"><i style="width:${(1 - d.free / d.total) * 100}%"></i></div><div class="ff-h mono">${esc(d.path)}</div></div>` : '');
 
   v.innerHTML = `
     <h1 class="page">${t('nav.settings')}</h1><p class="page-sub">${t('set.autosave')}</p>
-    <nav class="set-nav" aria-label="${t('nav.settings')}">${[['s-general', t('set.general')], ['s-conn', t('set.connections')], ['s-paths', t('set.paths')],
+    <nav class="pills set-nav" aria-label="${t('nav.settings')}">${[['s-general', t('set.general')], ['s-conn', t('set.connections')], ['s-paths', t('set.paths')],
       ['s-enc', t('set.encoding')], ['s-auto', t('set.automatic')], ['s-notify', t('set.notify')], ['s-auth', t('set.login')],
       ['s-gpu', 'GPU'], ['s-about', t('set.about')]].map(([id, l]) => `<a href="#${id}" data-jump="${id}">${l}</a>`).join('')}</nav>
     <div class="settings">
@@ -382,7 +382,7 @@ export async function renderSettings(S) {
         <label class="srow"><input type="checkbox" class="cb" id="auto-cutoff" ${s.auto_skip_cutoff ? 'checked' : ''}> ${t('set.autoCutoff')}</label>
         <h4>${t('set.webhooks')}</h4><p class="help">${t('set.webhooksHelp')}</p>
         <div class="form">${field(t('set.hookBase'), inp('hook-base', s.hook_base_url, `placeholder="${esc(hooks.base)}"`), t('set.hookBaseHelp'))}</div>
-        <div class="hook-urls">${['sonarr', 'radarr'].map((a) => `<div class="mono hook-url"><b>${a === 'sonarr' ? 'Sonarr' : 'Radarr'}</b> <span>${esc(hooks[a])}</span>
+        <div class="hook-urls">${['sonarr', 'radarr'].map((a) => `<div class="mono copy-row"><b>${a === 'sonarr' ? 'Sonarr' : 'Radarr'}</b> <span>${esc(hooks[a])}</span>
           <button class="btn sm ghost" data-copy="${esc(hooks[a])}" aria-label="${t('set.copy')}" title="${t('set.copy')}">${I.copy}</button></div>`).join('')}</div>
         <div class="srow"><button class="btn sm primary" id="hooks-install">${I.link} ${t('set.hooksInstall')}</button><span id="hooks-res"></span></div>
         <p class="help" style="margin:6px 0 0">${t('set.hooksLast', { sonarr: hooks.last.sonarr ? when(hooks.last.sonarr) : t('set.never'), radarr: hooks.last.radarr ? when(hooks.last.radarr) : t('set.never') })}</p>`)}

@@ -1,0 +1,75 @@
+/* Designarr 0.1.2: design system for self-hosted apps. Based on Shrinkarr by Robin van der End. See NOTICE. */
+/* Designarr: media (poster grid, now-playing card, queue rows). Optional: only for apps with posters. */
+.lib-head { display: grid; gap: 14px; margin-bottom: 20px; }
+@media (min-width: 900px) { .lib-head { grid-template-columns: minmax(380px, 460px) 1fr; align-items: start; gap: 20px; } }
+.lib-controls { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.lib-search { display: flex; gap: 8px; }
+.lib-search .field { flex: 1; min-width: 0; }
+@media (min-width: 900px) { .lib-controls .seg-full { max-width: 360px; } }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 18px 14px; }
+.tile { position: relative; cursor: pointer; border-radius: var(--radius-md); outline: none; }
+.tile .poster {
+  position: relative; aspect-ratio: 2 / 3; border-radius: var(--radius-md); overflow: hidden; background: var(--surface-2);
+  box-shadow: var(--shadow); transition: transform .18s ease, box-shadow .18s ease;
+}
+.tile:hover .poster, .tile:focus-visible .poster { transform: translateY(-3px); box-shadow: var(--shadow-lg); }
+.tile:focus-visible .poster { box-shadow: 0 0 0 3px var(--accent), var(--shadow-lg); }
+.tile .poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+.tile .poster img.loaded { opacity: 1; }
+.tile .ph { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; text-align: center; font-weight: 700; color: var(--faint); font-size: 14px; }
+.tile .tags { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; gap: 4px; }
+.tile .tags .badge { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); background: rgba(12, 14, 20, .62); color: #fff; }
+.tile .tags .badge.good { background: rgba(18, 146, 90, .85); }
+.tile .shade {
+  position: absolute; inset: auto 0 0 0; padding: 26px 9px 8px; color: #fff; font-size: 12.5px; font-weight: 650;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .82)); display: flex; justify-content: space-between; gap: 6px;
+}
+.tile .check {
+  position: absolute; bottom: 8px; left: 8px; width: 24px; height: 24px; border-radius: 7px; border: 2px solid #fff;
+  background: rgba(0, 0, 0, .35); display: none; place-items: center; color: #fff;
+}
+.tile .check svg { width: 15px; height: 15px; opacity: 0; }
+.selecting .tile .check { display: grid; }
+.selecting .tile .shade { padding-left: 40px; }
+.tile.selected .check { background: var(--accent); border-color: var(--accent); }
+.tile.selected .check svg { opacity: 1; }
+.tile.selected .poster { box-shadow: 0 0 0 3px var(--accent), var(--shadow-lg); }
+.tile.dim .poster img.loaded { opacity: .45; filter: grayscale(.6); }
+.tile .overlay {
+  position: absolute; inset: 0; display: grid; place-items: center; background: rgba(10, 12, 18, .55); color: #fff;
+  font-weight: 700; font-size: 13px; text-align: center; backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
+}
+.tile .meta { padding: 8px 2px 0; }
+.tile .title { font-weight: 650; font-size: 14px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tile .sub { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+.tile .foot { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.tile .foot .bad { color: var(--bad); }
+
+/* the item that is running now */
+.current { padding: 18px; display: grid; grid-template-columns: 96px 1fr; gap: 18px; margin-bottom: 22px; }
+.current .poster-sm { width: 96px; aspect-ratio: 2 / 3; border-radius: var(--radius-sm); object-fit: cover; background: var(--surface-2); }
+.current h3 { margin: 0; font-size: 19px; letter-spacing: -.01em; }
+.current .stage { display: flex; align-items: center; gap: 8px; color: var(--accent); font-weight: 650; font-size: 13.5px; margin-top: 6px; flex-wrap: wrap; }
+.current .stage svg { width: 14px; height: 14px; flex: none; }
+
+/* queue: position · poster · title · right · buttons */
+.qlist .qrow {
+  display: grid; grid-template-columns: 26px 44px 1fr auto auto; gap: 12px; align-items: center; padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.qlist .qrow:last-child { border-bottom: 0; }
+.qrow .pos { color: var(--faint); font-weight: 700; font-size: 13px; text-align: center; }
+.qrow img, .qrow .noimg { width: 44px; height: 66px; border-radius: 6px; object-fit: cover; background: var(--surface-2); }
+.qrow .t { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qrow .s { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qrow .r { text-align: right; font-size: 13px; white-space: nowrap; }
+.qrow .btns { display: flex; gap: 4px; }
+
+@media (max-width: 760px) {
+  .grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 16px 10px; }
+  .current { grid-template-columns: 70px 1fr; gap: 14px; padding: 14px; }
+  .current .poster-sm { width: 70px; }
+  .qlist .qrow { grid-template-columns: 44px 1fr auto; }
+  .qlist .qrow .pos, .qlist .qrow .r { display: none; }
+}
