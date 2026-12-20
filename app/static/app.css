@@ -44,7 +44,7 @@
 }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; } /* the drawer sets overflow:hidden on body: no page shift with classic scrollbars */
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
@@ -240,6 +240,7 @@ h1.page { font-size: 24px; letter-spacing: -.02em; margin: 0 0 4px; }
 }
 .hero::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, .25), rgba(0, 0, 0, .55) 45%, var(--bg)); }
 .hero > * { position: relative; }
+.hero > div { min-width: 0; overflow-wrap: anywhere; } /* long title without spaces: wrap, don't run out of the drawer */
 .hero .poster-sm { width: 120px; aspect-ratio: 2 / 3; border-radius: 10px; object-fit: cover; box-shadow: var(--shadow-lg); flex: none; background: #333; }
 .hero h2 { margin: 0; font-size: 26px; letter-spacing: -.02em; line-height: 1.15; text-shadow: 0 1px 12px rgba(0, 0, 0, .5); }
 .hero .info { color: rgba(255, 255, 255, .85); font-size: 14px; margin-top: 4px; }
@@ -248,7 +249,7 @@ h1.page { font-size: 24px; letter-spacing: -.02em; margin: 0 0 4px; }
 .close-btn { position: absolute; top: max(14px, env(safe-area-inset-top)); right: 14px; z-index: 2; background: rgba(0, 0, 0, .45); color: #fff; border: 0; }
 .close-btn:hover { color: #fff; background: rgba(0, 0, 0, .65); }
 .drawer-body { padding: 4px 24px 40px; }
-.overview { color: var(--muted); font-size: 14px; margin: 0 0 18px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.overview { overflow-wrap: anywhere; color: var(--muted); font-size: 14px; margin: 0 0 18px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
 .overview.open { -webkit-line-clamp: unset; }
 .estimate { padding: 18px; margin-bottom: 18px; }
 .estimate .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -313,10 +314,11 @@ input[type=checkbox].cb { width: 18px; height: 18px; accent-color: var(--accent)
 .banner .btn, .banner .seg { margin-left: auto; }
 
 /* --- history --------------------------------------------------------- */
-.hrow { display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.hrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .hrow:last-child { border-bottom: 0; }
-.hrow .t { font-weight: 650; }
-.hrow .s { color: var(--muted); font-size: 12.5px; }
+.hrow > * { min-width: 0; }
+.hrow .t { font-weight: 650; overflow-wrap: anywhere; }
+.hrow .s { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .hrow .r { text-align: right; font-size: 13.5px; white-space: nowrap; }
 .hrow details { grid-column: 1 / -1; }
 .hrow pre { white-space: pre-wrap; word-break: break-all; font-size: 11.5px; background: var(--surface-2); padding: 10px; border-radius: 8px; max-height: 260px; overflow: auto; margin: 6px 0 0; }
@@ -420,7 +422,8 @@ input[type=time] { height: 36px; border-radius: 9px; border: 1px solid var(--bor
 .ringcard .val { font-size: 15px; font-weight: 700; }
 .ring-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; background: rgba(255, 255, 255, .14); border-radius: 12px; padding: 10px 12px; }
 .ring-strip .l { font-size: 11.5px; font-weight: 600; color: rgba(255, 255, 255, .85); }
-.ring-strip .v { font-size: 14px; font-weight: 700; white-space: nowrap; }
+.ring-strip .v { font-size: 14px; font-weight: 700; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+@media (max-width: 420px) { .ring-strip { gap: 6px; padding: 10px; } .ring-strip .v { font-size: 13px; } }
 .lib-controls { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .lib-search { display: flex; gap: 8px; }
 .lib-search .field { flex: 1; height: 44px; border-radius: 12px; min-width: 0; }
@@ -549,3 +552,8 @@ body.login-mode .topbar .tabs, body.login-mode .topbar-right, body.setup-mode .t
 
 .lang-chip { display: inline-flex; align-items: center; gap: 6px; }
 .lang-chip .lang-x { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+
+/* iOS Safari zooms in on focus when text is under 16px, and stays zoomed: on touch screens text fields are 16px */
+@media (hover: none) and (pointer: coarse) {
+  html :is(input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea) { font-size: 16px; }
+}
