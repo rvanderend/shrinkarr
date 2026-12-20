@@ -1,4 +1,4 @@
-/* Designarr 0.1.2: design system for self-hosted apps. Based on Shrinkarr by Robin van der End. See NOTICE. */
+/* Designarr 0.3.0: design system for self-hosted apps. Based on Shrinkarr by Robin van der End. See NOTICE. */
 /* Designarr: media (poster grid, now-playing card, queue rows). Optional: only for apps with posters. */
 .lib-head { display: grid; gap: 14px; margin-bottom: 20px; }
 @media (min-width: 900px) { .lib-head { grid-template-columns: minmax(380px, 460px) 1fr; align-items: start; gap: 20px; } }
