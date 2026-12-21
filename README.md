@@ -127,7 +127,7 @@ The VMAF model is `vmaf_v0.6.1` (`VMAF_MODEL`), which is stricter than `vmaf_4k_
 curl -fsSL https://raw.githubusercontent.com/rvanderend/shrinkarr/main/install/install.sh | SHRINKARR_VMAF=1 bash
 ```
 
-That puts a static LGPL build from [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) in `/opt/shrinkarr-vmaf` (checked against the checksums of its release), sets `FFMPEG_VMAF` in `/etc/shrinkarr/config.env`, and keeps it up to date with every `shrinkarr-update`. Or set `FFMPEG_VMAF=/path/to/ffmpeg` yourself and restart. It only needs software decoding and the `libvmaf` filter with built-in models. If `FFMPEG` itself has libvmaf, nothing needs to be set. Without one, the panel says that Shrink anyway is not available.
+That puts a static LGPL build from [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) in `/opt/shrinkarr-vmaf` (checked against the checksums of its release), sets `FFMPEG_VMAF` in `/etc/shrinkarr/config.env`, and keeps it up to date with every `shrinkarr-update`. Or set `FFMPEG_VMAF=/path/to/ffmpeg` yourself and restart. It only needs software decoding and the `libvmaf` filter with built-in models. At 4K the measurement needs about 1.1 GB of memory with one libvmaf thread and 0.28 GB more per extra thread; Shrinkarr picks the number of threads from the free memory, so a 2 GB container works, but slower (about a minute per 10-second 4K fragment on 4 cores). If `FFMPEG` itself has libvmaf, nothing needs to be set. Without one, the panel says that Shrink anyway is not available.
 
 ## Home Assistant
 

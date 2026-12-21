@@ -66,6 +66,21 @@ class Search(unittest.TestCase):
         self.assertEqual(media.force_range("qsv"), (19, 13, 24))
 
 
+class Memory(unittest.TestCase):
+    def test_threads_fit_in_memory(self):
+        real = media.mem_available
+        try:
+            media.mem_available = lambda: 1_950_000_000  # what a 2 GB container reports: 4K gets one thread
+            self.assertEqual(media.vmaf_threads(3840, 2160), 1)
+            media.mem_available = lambda: 1 << 30      # too little: still try with one
+            self.assertEqual(media.vmaf_threads(3840, 2160), 1)
+            media.mem_available = lambda: 16 << 30     # plenty: limited by the CPUs (max 8)
+            self.assertGreaterEqual(media.vmaf_threads(1920, 1080), 1)
+            self.assertLessEqual(media.vmaf_threads(1920, 1080), 8)
+        finally:
+            media.mem_available = real
+
+
 class Outcome(unittest.TestCase):
     def test_no_target_only_counts_for_force(self):
         f = facts()

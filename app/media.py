@@ -794,15 +794,36 @@ async def vmaf_ffmpeg() -> str | None:
     return _vmaf_bin["bin"]
 
 
+def mem_available() -> int:
+    """Bytes of memory available (MemAvailable; inside an LXC container lxcfs reports the container's)."""
+    with suppress(OSError, ValueError):
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    return 4 << 30
+
+
+def vmaf_threads(width: int, height: int) -> int:
+    """libvmaf threads that fit in memory. Measured at 3840x2160 10-bit with one decoder thread per input:
+    ~0.8 GB plus ~0.28 GB per libvmaf thread (4 threads peaked at 1.9 GB and were killed in a 2 GB LXC)."""
+    px = max(width * height, 1)
+    base, per = px * 100, px * 35
+    fit = int((mem_available() * 0.7 - base) // per)
+    return max(1, min(fit, os.cpu_count() or 2, 8))
+
+
 async def vmaf_score(ref: Path, dist: Path, proc_holder: dict | None = None) -> float:
     """Mean VMAF of `dist` against `ref`, frame by frame. A fragment cut with -c copy has timestamps that
-    don't match its encode, so both are numbered from 0 (setpts=N) instead of matched on time."""
+    don't match its encode, so both are numbered from 0 (setpts=N/FRAME_RATE/TB) instead of matched on time.
+    One decoder thread per input keeps the memory down: at 4K each decoder thread holds frames of ~25 MB."""
     log = dist.with_suffix(".vmaf.json")
-    threads = max(1, min(os.cpu_count() or 2, 8))
-    graph = (f"[0:v]setpts=N[d];[1:v]setpts=N[r];[d][r]libvmaf=model=version={config.VMAF_MODEL}"
-             f":n_threads={threads}:log_fmt=json:log_path={log}")
+    v = streams(await probe(str(ref)), "video")[0]
+    threads = vmaf_threads(int(v.get("width") or 1920), int(v.get("height") or 1080))
+    graph = (f"[0:v]setpts=N/FRAME_RATE/TB[d];[1:v]setpts=N/FRAME_RATE/TB[r];[d][r]libvmaf="
+             f"model=version={config.VMAF_MODEL}:n_threads={threads}:log_fmt=json:log_path={log}")
     cmd = [await vmaf_ffmpeg() or config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
-           "-nostats", "-progress", "pipe:1", "-i", str(dist), "-i", str(ref), "-lavfi", graph, "-f", "null", "-"]
+           "-nostats", "-progress", "pipe:1", "-threads", "1", "-i", str(dist), "-threads", "1", "-i", str(ref),
+           "-filter_threads", "1", "-lavfi", graph, "-f", "null", "-"]
     try:
         # Through run_ffmpeg, so a measurement that hangs is stopped too and Cancel reaches it.
         await run_ffmpeg(cmd, proc_holder=proc_holder)
