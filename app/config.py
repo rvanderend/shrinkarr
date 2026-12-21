@@ -7,7 +7,7 @@ older installs that were configured through /etc/shrinkarr/config.env.
 import os
 from pathlib import Path
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 REPO = "rvanderend/shrinkarr"
 
 
