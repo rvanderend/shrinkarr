@@ -79,7 +79,7 @@ if [[ ${SHRINKARR_VMAF:-} == 1 || -x $VMAF_DIR/ffmpeg ]]; then
         && curl -fsSL -o "$VMAF_TMP/checksums.sha256" "$VMAF_URL/checksums.sha256" \
         && (cd "$VMAF_TMP" && grep " $VMAF_TAR\$" checksums.sha256 | sha256sum -c --status) \
         && tar -xJf "$VMAF_TMP/$VMAF_TAR" -C "$VMAF_TMP" \
-        && "$VMAF_TMP"/ffmpeg-*/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep -q ' libvmaf '; then
+        && "$VMAF_TMP"/ffmpeg-*/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep ' libvmaf ' >/dev/null; then  # no -q: an early exit is a SIGPIPE under pipefail
       install -d "$VMAF_DIR"
       install -m 755 "$VMAF_TMP"/ffmpeg-*/bin/ffmpeg "$VMAF_DIR/ffmpeg.new" && mv "$VMAF_DIR/ffmpeg.new" "$VMAF_DIR/ffmpeg"
       install -m 644 "$VMAF_TMP"/ffmpeg-*/LICENSE.txt "$VMAF_DIR/LICENSE.txt" 2>/dev/null || true
