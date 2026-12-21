@@ -53,14 +53,15 @@ CREATE TABLE IF NOT EXISTS outcomes (
     file_id INTEGER NOT NULL,      -- movieFileId of episodeFileId
     size INTEGER NOT NULL,         -- the size then: another size is another file
     preset TEXT NOT NULL,
-    result TEXT NOT NULL,          -- no_gain | damaged
+    result TEXT NOT NULL,          -- no_gain | damaged | no_target (forced: VMAF not reachable)
     size_after INTEGER,            -- size of the new version (no_gain)
     created REAL NOT NULL,
     PRIMARY KEY (kind, file_id)
 );
 CREATE TABLE IF NOT EXISTS samples (
-    key TEXT PRIMARY KEY,          -- kind:id:preset
-    ratio REAL NOT NULL, fps REAL NOT NULL, created REAL NOT NULL
+    key TEXT PRIMARY KEY,          -- kind:id:preset (preset "force": a quality measurement)
+    ratio REAL NOT NULL, fps REAL NOT NULL, created REAL NOT NULL,
+    q INTEGER, vmaf REAL           -- force: the quality value picked and the VMAF it reached
 );
 """
 
@@ -78,9 +79,16 @@ def conn() -> sqlite3.Connection:
             _conn.execute("ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
         if "not_before" not in cols:
             _conn.execute("ALTER TABLE jobs ADD COLUMN not_before REAL")
-        for col in ("kept_path TEXT", "kept_until REAL", "orig_path TEXT", "renamed TEXT"):
+        # force: re-encode video that is already efficient, to a VMAF target. video: 1 if the video was
+        # re-encoded, 0 if only the audio was converted (NULL for jobs from before this column).
+        for col in ("kept_path TEXT", "kept_until REAL", "orig_path TEXT", "renamed TEXT",
+                    "force INTEGER NOT NULL DEFAULT 0", "video INTEGER"):
             if col.split()[0] not in cols:
                 _conn.execute(f"ALTER TABLE jobs ADD COLUMN {col}")
+        scols = {r[1] for r in _conn.execute("PRAGMA table_info(samples)")}
+        for col in ("q INTEGER", "vmaf REAL"):
+            if col.split()[0] not in scols:
+                _conn.execute(f"ALTER TABLE samples ADD COLUMN {col}")
         if "encoder" not in {r[1] for r in _conn.execute("PRAGMA table_info(observations)")}:
             _conn.execute("ALTER TABLE observations ADD COLUMN encoder TEXT NOT NULL DEFAULT 'qsv'")
         _migrate(_conn)
@@ -216,6 +224,17 @@ def set_outcome(job: dict, result: str, size_after: int | None = None):
          (job["kind"], job["file_id"], job["size_before"], job["preset"], result, size_after, time.time()))
 
 
+def clear_outcome(kind: str, file_id: int, preset: str):
+    exec("DELETE FROM outcomes WHERE kind=? AND file_id=? AND preset=?", (kind, file_id, preset))
+
+
+def reencoded() -> set[tuple]:
+    """(kind, file_id) of files whose video Shrinkarr re-encoded itself. A job from before the video column
+    counts as re-encoded: better to leave a file alone once too often than to encode it a second time."""
+    return {(r["kind"], r["file_id"]) for r in
+            q("SELECT kind, file_id FROM jobs WHERE status='done' AND COALESCE(video, 1)=1")}
+
+
 def outcomes() -> dict[tuple, dict]:
     return {(r["kind"], r["file_id"]): r for r in q("SELECT * FROM outcomes")}
 
@@ -239,5 +258,10 @@ def get_sample(key: str) -> dict | None:
     return one("SELECT * FROM samples WHERE key=?", (key,))
 
 
-def set_sample(key: str, ratio: float, fps: float):
-    exec("INSERT OR REPLACE INTO samples(key, ratio, fps, created) VALUES(?,?,?,?)", (key, ratio, fps, time.time()))
+def delete_sample(key: str):
+    exec("DELETE FROM samples WHERE key=?", (key,))
+
+
+def set_sample(key: str, ratio: float, fps: float, q: int | None = None, vmaf: float | None = None):
+    exec("INSERT OR REPLACE INTO samples(key, ratio, fps, created, q, vmaf) VALUES(?,?,?,?,?,?)",
+         (key, ratio, fps, time.time(), q, vmaf))

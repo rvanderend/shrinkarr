@@ -12,6 +12,8 @@
 #                                   or a branch such as "main" (the newest, untested state)
 #   SHRINKARR_REPO                  git source (default github.com/rvanderend/shrinkarr)
 #   SHRINKARR_TARBALL               install from this local .tar.gz instead of git (for testing)
+#   SHRINKARR_VMAF=1                also install an ffmpeg with libvmaf, only for measuring quality
+#                                   (Shrink anyway). An update keeps it up to date once it is there.
 #
 # Update later with: shrinkarr-update [version]
 set -euo pipefail
@@ -59,6 +61,35 @@ fi
 ln -sf /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/local/bin/ffmpeg
 ln -sf /usr/lib/jellyfin-ffmpeg/ffprobe /usr/local/bin/ffprobe
 ok "ffmpeg $(/usr/lib/jellyfin-ffmpeg/ffmpeg -version 2>/dev/null | awk 'NR==1 {print $3}')"
+
+# Shrink anyway measures quality with VMAF; jellyfin-ffmpeg is built without libvmaf. A static LGPL build
+# from FFmpeg-Builds (BtbN) is used for that only, checked against the checksums of the same release.
+# It lives outside $APP, which an update replaces.
+VMAF_DIR=/opt/shrinkarr-vmaf
+if [[ ${SHRINKARR_VMAF:-} == 1 || -x $VMAF_DIR/ffmpeg ]]; then
+  case "$(uname -m)" in x86_64) VMAF_ARCH=linux64 ;; aarch64) VMAF_ARCH=linuxarm64 ;; *) VMAF_ARCH= ;; esac
+  if [[ -z $VMAF_ARCH ]]; then
+    echo "${c_err}!${c_off} No ffmpeg with libvmaf for $(uname -m); Shrink anyway won't be available."
+  else
+    info "ffmpeg with libvmaf (for Shrink anyway)"
+    VMAF_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+    VMAF_TAR=ffmpeg-n8.1-latest-$VMAF_ARCH-lgpl-8.1.tar.xz
+    VMAF_TMP=$(mktemp -d)
+    if curl -fsSL -o "$VMAF_TMP/$VMAF_TAR" "$VMAF_URL/$VMAF_TAR" \
+        && curl -fsSL -o "$VMAF_TMP/checksums.sha256" "$VMAF_URL/checksums.sha256" \
+        && (cd "$VMAF_TMP" && grep " $VMAF_TAR\$" checksums.sha256 | sha256sum -c --status) \
+        && tar -xJf "$VMAF_TMP/$VMAF_TAR" -C "$VMAF_TMP" \
+        && "$VMAF_TMP"/ffmpeg-*/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep ' libvmaf ' >/dev/null; then  # no -q: an early exit is a SIGPIPE under pipefail
+      install -d "$VMAF_DIR"
+      install -m 755 "$VMAF_TMP"/ffmpeg-*/bin/ffmpeg "$VMAF_DIR/ffmpeg.new" && mv "$VMAF_DIR/ffmpeg.new" "$VMAF_DIR/ffmpeg"
+      install -m 644 "$VMAF_TMP"/ffmpeg-*/LICENSE.txt "$VMAF_DIR/LICENSE.txt" 2>/dev/null || true
+      ok "ffmpeg with libvmaf $("$VMAF_DIR/ffmpeg" -version | awk 'NR==1 {print $3}')"
+    else
+      echo "${c_err}!${c_off} Could not install an ffmpeg with libvmaf$([[ -x $VMAF_DIR/ffmpeg ]] && echo '; keeping the one there')."
+    fi
+    rm -rf "$VMAF_TMP"
+  fi
+fi
 
 info "Service user (uid $UID_, gid $GID_)"
 if ! getent group "$GID_" >/dev/null; then groupadd -g "$GID_" shrinkarr; fi
@@ -129,6 +160,9 @@ EOF
   chgrp "$GROUP" /etc/shrinkarr/config.env && chmod 640 /etc/shrinkarr/config.env
 fi
 grep -q '^PORT=' /etc/shrinkarr/config.env || echo "PORT=$PORT" >> /etc/shrinkarr/config.env
+if [[ -x $VMAF_DIR/ffmpeg ]] && ! grep -q '^FFMPEG_VMAF=' /etc/shrinkarr/config.env; then
+  echo "FFMPEG_VMAF=$VMAF_DIR/ffmpeg" >> /etc/shrinkarr/config.env
+fi
 PORT=$(grep -oP '^PORT=\K.*' /etc/shrinkarr/config.env)
 
 cat > /etc/systemd/system/shrinkarr.service <<EOF

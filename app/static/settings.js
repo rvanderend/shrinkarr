@@ -348,6 +348,8 @@ export async function renderSettings(S) {
           <button class="preset ${s.preset === k ? 'on' : ''}" data-v="${k}"><b>${presetLabel(k)}</b><span>${t('preset.' + k + '.help')}</span></button>`).join('')}</div>
         <h4>${t('set.minSavings')}</h4><p class="help">${t('set.minSavingsHelp')}</p>
         <div class="srow"><input type="range" id="min-sav" min="0" max="50" step="5" value="${s.min_savings}" aria-label="${t('set.minSavings')}"><b class="num" id="min-sav-v">${s.min_savings}%</b></div>
+        <h4>${t('set.forceVmaf')}</h4><p class="help">${t('set.forceVmafHelp')}</p>
+        <div class="srow">${sel('force-vmaf', [93, 94, 95, 96, 97].map((n) => [n, `VMAF ${n}`]), s.force_vmaf)}</div>
         <h4>${t('set.keep')}</h4><p class="help">${t('set.keepHelp')}</p>
         <div class="srow">${sel('keep-days', [0, 1, 3, 7, 14, 30].map((n) => [n, n ? t('set.keepDays', { n }) : t('set.keepOff')]), s.keep_days)}</div>
         <div id="kept-body"></div>
@@ -432,6 +434,7 @@ export async function renderSettings(S) {
   $('#min-sav').oninput = (e) => { $('#min-sav-v').textContent = e.target.value + '%'; };
   $('#min-sav').onchange = (e) => save({ min_savings: +e.target.value });
   $('#keep-days').onchange = (e) => save({ keep_days: +e.target.value });
+  $('#force-vmaf').onchange = (e) => save({ force_vmaf: +e.target.value });
   const renderKept = async (open = false) => {
     const k = await api('/api/kept').catch(() => null);
     const el = $('#kept-body'); if (!k || !el) return;
