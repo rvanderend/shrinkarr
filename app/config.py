@@ -22,7 +22,8 @@ FFPROBE = env("FFPROBE", "ffprobe")
 # An ffmpeg with libvmaf, only for measuring quality ("Shrink anyway"). jellyfin-ffmpeg is built without it;
 # when FFMPEG itself has libvmaf, that one is used and this can stay empty.
 FFMPEG_VMAF = env("FFMPEG_VMAF", "")
-# VMAF model for the measurement: the 1080p model is stricter than vmaf_4k_v0.6.1, also on 4K sources.
+# VMAF model for the measurement. vmaf_v0.6.1 (a 1080p screen, as the presets were calibrated) scales larger
+# pictures to 1920 wide first; vmaf_4k_v0.6.1 (a 4K screen) measures at native size.
 VMAF_MODEL = env("VMAF_MODEL", "vmaf_v0.6.1")
 VAINFO = env("VAINFO", "/usr/lib/jellyfin-ffmpeg/vainfo")
 PORT = int(env("PORT", "8080"))

@@ -119,7 +119,7 @@ A movie whose video is already efficient is normally left alone. Some of those s
 - The job measures again before encoding. When the target can't be reached, or the expected gain is below the minimum savings, the original stays and the panel says why. After the encode the usual checks apply. The `SHRINKARR` tag gets the VMAF (`hevc_qsv q17 vmaf 95.6`).
 - Dolby Vision is dropped, HDR10 stays. Profile 5 (no HDR10/SDR base layer) is skipped, because its colours would be wrong.
 
-The VMAF model is `vmaf_v0.6.1` (`VMAF_MODEL`), which is stricter than `vmaf_4k_v0.6.1`, also on 4K. VMAF was made for SDR video; on HDR it is a good guide, not the last word.
+The VMAF model is `vmaf_v0.6.1` (`VMAF_MODEL`), the model of the preset calibration. It models a 1080p screen, so a 4K source and its encode are both scaled to 1920 wide before they are compared, as the model is meant to be used. Measured at native 4K it came out 3 to 4 points too low: on a 4K remux not even `global_quality` 13 reached 95, where at 1080p 15 did (and `vmaf_4k_v0.6.1` at 4K gave about the same as 1080p). `VMAF_MODEL=vmaf_4k_v0.6.1` measures at native size instead. VMAF was made for SDR video; on HDR it is a good guide, not the last word.
 
 **This needs an ffmpeg with libvmaf.** jellyfin-ffmpeg is built without it, so encoding stays on jellyfin-ffmpeg and a second ffmpeg is used only to measure: install it with the install script:
 

@@ -81,6 +81,20 @@ class Memory(unittest.TestCase):
             media.mem_available = real
 
 
+class Scale(unittest.TestCase):
+    def test_1080p_model_scales_larger_pictures(self):
+        self.assertEqual(media.vmaf_scale(3840, 2160), ",scale=1920:-2:flags=bicubic")
+        self.assertEqual(media.vmaf_scale(3840, 1606), ",scale=1920:-2:flags=bicubic")
+        self.assertEqual(media.vmaf_scale(1920, 1080), "")
+        self.assertEqual(media.vmaf_scale(1920, 802), "")
+        real = media.config.VMAF_MODEL
+        try:
+            media.config.VMAF_MODEL = "vmaf_4k_v0.6.1"
+            self.assertEqual(media.vmaf_scale(3840, 2160), "")
+        finally:
+            media.config.VMAF_MODEL = real
+
+
 class Outcome(unittest.TestCase):
     def test_no_target_only_counts_for_force(self):
         f = facts()

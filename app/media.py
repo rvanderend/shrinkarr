@@ -803,13 +803,24 @@ def mem_available() -> int:
     return 4 << 30
 
 
-def vmaf_threads(width: int, height: int) -> int:
+def vmaf_threads(width: int, height: int, vmaf_px: int | None = None) -> int:
     """libvmaf threads that fit in memory. Measured at 3840x2160 10-bit with one decoder thread per input:
-    ~0.8 GB plus ~0.28 GB per libvmaf thread (4 threads peaked at 1.9 GB and were killed in a 2 GB LXC)."""
+    ~0.8 GB plus ~0.28 GB per libvmaf thread (4 threads peaked at 1.9 GB and were killed in a 2 GB LXC).
+    `vmaf_px`: the size libvmaf works at when the pictures are scaled down first."""
     px = max(width * height, 1)
-    base, per = px * 100, px * 35
+    base, per = px * 100, (vmaf_px or px) * 35
     fit = int((mem_available() * 0.7 - base) // per)
     return max(1, min(fit, os.cpu_count() or 2, 8))
+
+
+def vmaf_scale(width: int, height: int) -> str:
+    """vmaf_v0.6.1 models a 1080p screen; above that, both pictures are scaled to 1920 wide first, as the
+    model is meant to be used (and as the presets were calibrated). Measured on 10 s fragments of a 4K remux,
+    the model at native 4K came out 3-4 points lower than at 1080p or than vmaf_4k_v0.6.1 at 4K, so no
+    quality value reached the target. The 4K model (VMAF_MODEL=vmaf_4k_v0.6.1) runs at native size."""
+    if config.VMAF_MODEL.startswith("vmaf_4k") or (width <= 1920 and height <= 1080):
+        return ""
+    return ",scale=1920:-2:flags=bicubic"
 
 
 async def vmaf_score(ref: Path, dist: Path, proc_holder: dict | None = None) -> float:
@@ -818,8 +829,10 @@ async def vmaf_score(ref: Path, dist: Path, proc_holder: dict | None = None) -> 
     One decoder thread per input keeps the memory down: at 4K each decoder thread holds frames of ~25 MB."""
     log = dist.with_suffix(".vmaf.json")
     v = streams(await probe(str(ref)), "video")[0]
-    threads = vmaf_threads(int(v.get("width") or 1920), int(v.get("height") or 1080))
-    graph = (f"[0:v]setpts=N/FRAME_RATE/TB[d];[1:v]setpts=N/FRAME_RATE/TB[r];[d][r]libvmaf="
+    w, h = int(v.get("width") or 1920), int(v.get("height") or 1080)
+    sc = vmaf_scale(w, h)
+    threads = vmaf_threads(w, h, 1920 * h * 1920 // max(w, 1) if sc else None)
+    graph = (f"[0:v]setpts=N/FRAME_RATE/TB{sc}[d];[1:v]setpts=N/FRAME_RATE/TB{sc}[r];[d][r]libvmaf="
              f"model=version={config.VMAF_MODEL}:n_threads={threads}:log_fmt=json:log_path={log}")
     cmd = [await vmaf_ffmpeg() or config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
            "-nostats", "-progress", "pipe:1", "-threads", "1", "-i", str(dist), "-threads", "1", "-i", str(ref),
