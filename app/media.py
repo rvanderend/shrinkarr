@@ -661,12 +661,13 @@ async def extract_cc(src: str, dst: str, workdir: Path) -> bool:
 
 # --- test encode for an accurate estimate --------------------------------------
 
-_sample_lock = asyncio.Lock()
+# One test encode at a time: they share WORK_DIR/sample, which sample() empties afterwards.
+SAMPLE_LOCK = asyncio.Lock()
 
 
 async def sample(path: str, preset: str, enc: dict, segments: int = 3, seg_len: float = 12.0) -> dict:
     """Encodes a few fragments and measures the video size ratio and the speed."""
-    async with _sample_lock:
+    async with SAMPLE_LOCK:
         p = await probe(path)
         vi = video_info(p)
         dur = duration_of(p)
@@ -801,14 +802,10 @@ async def vmaf_score(ref: Path, dist: Path, proc_holder: dict | None = None) -> 
     graph = (f"[0:v]setpts=N[d];[1:v]setpts=N[r];[d][r]libvmaf=model=version={config.VMAF_MODEL}"
              f":n_threads={threads}:log_fmt=json:log_path={log}")
     cmd = [await vmaf_ffmpeg() or config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
-           "-i", str(dist), "-i", str(ref), "-lavfi", graph, "-f", "null", "-"]
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-    if proc_holder is not None:
-        proc_holder["proc"] = proc
-    _, err = await proc.communicate()
+           "-nostats", "-progress", "pipe:1", "-i", str(dist), "-i", str(ref), "-lavfi", graph, "-f", "null", "-"]
     try:
-        if proc.returncode != 0:
-            raise RuntimeError(f"VMAF: {err.decode(errors='replace').strip()[-300:]}")
+        # Through run_ffmpeg, so a measurement that hangs is stopped too and Cancel reaches it.
+        await run_ffmpeg(cmd, proc_holder=proc_holder)
         return float(json.loads(log.read_text())["pooled_metrics"]["vmaf"]["mean"])
     finally:
         log.unlink(missing_ok=True)

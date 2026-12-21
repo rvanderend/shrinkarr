@@ -121,7 +121,13 @@ A movie whose video is already efficient is normally left alone. Some of those s
 
 The VMAF model is `vmaf_v0.6.1` (`VMAF_MODEL`), which is stricter than `vmaf_4k_v0.6.1`, also on 4K. VMAF was made for SDR video; on HDR it is a good guide, not the last word.
 
-**This needs an ffmpeg with libvmaf.** jellyfin-ffmpeg is built without it, so encoding stays on jellyfin-ffmpeg and a second ffmpeg is used only to measure: set `FFMPEG_VMAF=/path/to/ffmpeg` in `/etc/shrinkarr/config.env` and restart. It only needs software decoding and the `libvmaf` filter with built-in models. If `FFMPEG` itself has libvmaf, nothing needs to be set. Without one, the panel says that Shrink anyway is not available.
+**This needs an ffmpeg with libvmaf.** jellyfin-ffmpeg is built without it, so encoding stays on jellyfin-ffmpeg and a second ffmpeg is used only to measure: install it with the install script:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rvanderend/shrinkarr/main/install/install.sh | SHRINKARR_VMAF=1 bash
+```
+
+That puts a static LGPL build from [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) in `/opt/shrinkarr-vmaf` (checked against the checksums of its release), sets `FFMPEG_VMAF` in `/etc/shrinkarr/config.env`, and keeps it up to date with every `shrinkarr-update`. Or set `FFMPEG_VMAF=/path/to/ffmpeg` yourself and restart. It only needs software decoding and the `libvmaf` filter with built-in models. If `FFMPEG` itself has libvmaf, nothing needs to be set. Without one, the panel says that Shrink anyway is not available.
 
 ## Home Assistant
 

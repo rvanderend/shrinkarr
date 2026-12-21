@@ -224,6 +224,10 @@ def set_outcome(job: dict, result: str, size_after: int | None = None):
          (job["kind"], job["file_id"], job["size_before"], job["preset"], result, size_after, time.time()))
 
 
+def clear_outcome(kind: str, file_id: int, preset: str):
+    exec("DELETE FROM outcomes WHERE kind=? AND file_id=? AND preset=?", (kind, file_id, preset))
+
+
 def reencoded() -> set[tuple]:
     """(kind, file_id) of files whose video Shrinkarr re-encoded itself. A job from before the video column
     counts as re-encoded: better to leave a file alone once too often than to encode it a second time."""
@@ -252,6 +256,10 @@ def observations(encoder: str | None = None) -> list[dict]:
 
 def get_sample(key: str) -> dict | None:
     return one("SELECT * FROM samples WHERE key=?", (key,))
+
+
+def delete_sample(key: str):
+    exec("DELETE FROM samples WHERE key=?", (key,))
 
 
 def set_sample(key: str, ratio: float, fps: float, q: int | None = None, vmaf: float | None = None):

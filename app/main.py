@@ -352,13 +352,17 @@ async def _force_measure(req: EstimateReq, preset: str, it: dict):
     enc = await encoders.resolve()
     target = float(db.get_settings()["force_vmaf"])
     try:
-        pick = await media.pick_quality(f["path"], enc, target, config.WORK_DIR / "sample" / "force-")
+        async with media.SAMPLE_LOCK:
+            pick = await media.pick_quality(f["path"], enc, target, config.WORK_DIR / "sample" / "force-")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, str(e)) from e
     job_like = {"kind": f["kind"], "file_id": f["fileId"], "size_before": f["size"], "preset": "force"}
     if pick["q"] is None:
+        db.delete_sample(_force_key(f))
         db.set_outcome(job_like, "no_target")
         raise HTTPException(400, tr("force_no_target", target=target, q=min(pick["tried"])))
+    # A new measurement (for example after lowering the target) replaces what an earlier attempt found.
+    db.clear_outcome(f["kind"], f["fileId"], "force")
     db.set_sample(_force_key(f), pick["ratio"], pick["fps"], pick["q"], pick["vmaf"])
     return await item_detail(req.kind, req.id, preset)
 

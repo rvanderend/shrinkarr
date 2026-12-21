@@ -469,8 +469,11 @@ function forceCard(d) {
   const head = `<b>${t('force.title')}</b><p class="help" style="margin:6px 0 10px">${t('force.intro', { codec: esc(f.codecLabel), mbps: (f.vbr / 1e6).toFixed(0), vmaf: vm })}</p>`;
   if (!d.vmaf) return `<div class="card estimate">${head}<div class="note">${t('force.noVmaf')}</div></div>`;
   const o = fv.outcome;
-  if (o && o.result === 'no_target') return `<div class="banner warn">${t('force.noTarget', { vmaf: vm })}</div>`;
-  if (o && o.result === 'no_gain') return `<div class="banner warn">${t('force.noGain', { vmaf: vm, pct: o.pct })}</div>`;
+  if (o && (o.result === 'no_target' || o.result === 'no_gain')) {
+    const why = o.result === 'no_target' ? t('force.noTarget', { vmaf: vm }) : t('force.noGain', { vmaf: vm, pct: o.pct });
+    return `<div class="card estimate">${head}<div class="note">${why} ${t('force.again')}</div>
+      <div class="actions"><button class="btn lg" id="force-measure">${I.flask} ${t('force.measureAgain')}</button></div></div>`;
+  }
   if (!fv.measured) {
     return `<div class="card estimate">${head}<div class="actions">
       <button class="btn lg" id="force-measure">${I.flask} ${t('force.measure')}</button></div></div>`;
