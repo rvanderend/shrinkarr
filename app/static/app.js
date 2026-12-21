@@ -169,6 +169,10 @@ async function renderLibrary() {
 }
 function saveFilters() { store.set('filters', S.f); }
 
+// Under "Shrink anyway" a tile shows the forced re-encode instead of the normal estimate (which is nothing).
+const forceShown = (i) => S.f.show === 'force' && i.force;
+const shown = (i) => (forceShown(i) ? { estSize: i.force.estSize, estSeconds: 0 } : i);
+
 function filtered() {
   const f = S.f, q = f.q.trim().toLowerCase();
   const items = S.lib.items.filter((i) =>
@@ -176,13 +180,13 @@ function filtered() {
     && (f.root === 'all' || i.root === f.root)
     && (!q || i.title.toLowerCase().includes(q))
     && (f.show === 'all' || (f.show === 'todo' && i.convertible > 0) || (f.show === 'efficient' && i.convertible === 0)
-      || (f.show === 'queued' && i.queued > 0) || (f.show === 'dts' && i.dts > 0)));
-  const sv = (i) => i.size - i.estSize;
+      || (f.show === 'force' && i.force) || (f.show === 'queued' && i.queued > 0) || (f.show === 'dts' && i.dts > 0)));
+  const sv = (i) => i.size - shown(i).estSize;
   const sorters = {
     savings: (a, b) => sv(b) - sv(a),
     size: (a, b) => b.size - a.size,
     pct: (a, b) => sv(b) / b.size - sv(a) / a.size,
-    quick: (a, b) => sv(b) / (b.estSeconds || 1e9) - sv(a) / (a.estSeconds || 1e9),
+    quick: (a, b) => sv(b) / (shown(b).estSeconds || 1e9) - sv(a) / (shown(a).estSeconds || 1e9),
     name: (a, b) => collate(a.sortTitle, b.sortTitle),
   };
   return items.sort(sorters[f.sort] || sorters.savings);
@@ -230,7 +234,8 @@ function renderChips() {
       ${pick}
       ${active ? `<button class="chip-x" data-k="${k}" aria-label="${esc(t('chip.remove', { name: title }))}">${I.x}</button>` : ''}</span>`;
   };
-  const show = ['todo', 'efficient', 'queued', 'dts', 'all'].map((k) => [k, t('show.' + k)]);
+  const force = f.show === 'force' || S.lib.items.some((i) => i.force);
+  const show = ['todo', 'efficient', ...(force ? ['force'] : []), 'queued', 'dts', 'all'].map((k) => [k, t('show.' + k)]);
   const sort = ['savings', 'size', 'pct', 'quick', 'name'].map((k) => [k, t('sort.' + k)]);
   $('#chips').innerHTML = [
     chip('show', t('chip.show'), show, f.show, f.show !== 'all'),
@@ -291,7 +296,31 @@ function updateStats() {
     </div>`;
 }
 
+function forceTileHtml(i) {
+  const fo = i.force, pct = savePct(i.size, fo.estSize);
+  const foot = fo.failed ? `<span>${fo.failed === 'no_target' ? t('tile.forceNoTarget') : t('tile.noGain')}</span>`
+    : fo.measured ? `<span class="good num">−${bytes(i.size - fo.estSize)}</span><span class="num">VMAF ${fo.vmaf.toFixed(1)}</span>`
+      : `<span class="good num">−${bytes(i.size - fo.estSize)}</span><span>${t('tile.forceRough')}</span>`;
+  return `<div class="tile ${fo.failed ? 'dim' : ''}" data-key="${i.key}" tabindex="0">
+    <div class="poster">
+      <div class="ph">${esc(i.title)}</div>
+      ${i.poster ? `<img loading="lazy" src="${i.poster}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
+      <div class="tags"><span class="badge good">${esc(i.codec)}</span><span class="badge">${esc(i.resolution)}</span></div>
+      <div class="shade"><span class="num">${bytes(i.size)}</span>${fo.failed ? '' : `<span class="num">−${pct}%</span>`}</div>
+      <div class="ov-slot">${overlayHtml(i.key)}</div>
+    </div>
+    <div class="meta">
+      <div class="title">${esc(i.title)}</div>
+      <div class="sub">${i.year || ''}${i.rootLabel ? ' · ' + esc(i.rootLabel) : ''}</div>
+      ${fo.failed ? '' : `<div class="sizes num"><span>${bytes(i.size)}</span><span class="arrow">→</span><span class="good">~${bytes(fo.estSize)}</span></div>
+      <div class="meter thin"><i style="width:${Math.max(3, 100 - pct)}%"></i></div>`}
+      <div class="foot">${foot}</div>
+    </div>
+  </div>`;
+}
+
 function tileHtml(i) {
+  if (forceShown(i)) return forceTileHtml(i);
   const savings = i.size - i.estSize;
   const pct = savePct(i.size, i.estSize);
   const eff = i.convertible === 0;
@@ -300,6 +329,7 @@ function tileHtml(i) {
   let foot;
   if (eff && i.damaged) foot = `<span class="bad">${t('tile.damaged')}</span>`;
   else if (eff && i.saved) foot = `<span class="good">✓ ${t('tile.saved', { size: bytes(i.saved) })}</span>`;
+  else if (eff && i.force && !i.force.failed) foot = `<span>${t('tile.forceCan')}</span>`;
   else if (eff) foot = `<span>${i.noGain ? t('tile.noGain') : t('tile.efficient')}</span>`;
   else foot = `<span class="good num">−${bytes(savings)}</span><span class="num">~${dur(i.estSeconds)}</span>`;
   const partial = !eff && i.kind === 'series' && i.convertible < i.fileCount ? ` · ${t('tile.todo', { n: i.convertible })}` : '';

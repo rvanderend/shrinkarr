@@ -205,7 +205,22 @@ def _drop_langs(f: dict) -> list[str]:
     return sorted({x for x in langs if x not in keep and x not in media.UNKNOWN_LANGS})
 
 
-def _summary(item: dict, preset: str, model: media.Model, active, saved, outcomes) -> dict:
+def _force_summary(item: dict, files: list[dict], model: media.Model, ours: set, outcomes) -> dict | None:
+    """Shrink anyway for the library: a movie whose file qualifies, with the measured or rough new size,
+    so it can be found without opening every movie. None for series and for files with a job."""
+    if item["kind"] != "movie":
+        return None
+    for f in files:
+        fv = None if f["job"] else _force_view(f, model, ours, outcomes)
+        if fv and fv["candidate"]:
+            o = fv["outcome"]
+            est = fv["estSize"] if fv["measured"] else media.force_estimate(f, model, None)["size"]
+            return {"estSize": est, "measured": fv["measured"],
+                    "vmaf": fv.get("vmaf"), "failed": o["result"] if o else None}
+    return None
+
+
+def _summary(item: dict, preset: str, model: media.Model, active, saved, outcomes, ours: set) -> dict:
     sample = db.get_sample(f"{item['kind']}:{item['id']}:{preset}")
     files = [_file_view(f, preset, model, sample, active, outcomes) for f in item["files"]]
     size = sum(f["size"] for f in files)
@@ -234,6 +249,7 @@ def _summary(item: dict, preset: str, model: media.Model, active, saved, outcome
         "noGain": sum(1 for f in files if f["outcome"] and f["outcome"]["result"] == "no_gain"),
         "damaged": sum(1 for f in files if f["outcome"] and f["outcome"]["result"] == "damaged"),
         "sampled": bool(sample),
+        "force": _force_summary(item, files, model, ours, outcomes),
         "_files": files,
     }
 
@@ -246,9 +262,10 @@ async def _library_items(preset: str) -> tuple[list[dict], media.Model]:
     if not arr.LIB.refreshed:
         await arr.LIB.refresh()
     model, active, saved, outcomes = await _model(), _active_jobs(), _saved_by_item(), db.outcomes()
+    ours = db.reencoded()
     items = []
     for it in [*arr.LIB.movies.values(), *arr.LIB.series.values()]:
-        s = _summary(it, preset, model, active, saved, outcomes)
+        s = _summary(it, preset, model, active, saved, outcomes, ours)
         s.pop("_files")
         items.append(s)
     return items, model
@@ -270,10 +287,9 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
     it = arr.LIB.item(kind, item_id)
     if not it:
         raise HTTPException(404, "not found")
-    model, outcomes = await _model(), db.outcomes()
-    s = _summary(it, preset, model, _active_jobs(), _saved_by_item(), outcomes)
+    model, outcomes, ours = await _model(), db.outcomes(), db.reencoded()
+    s = _summary(it, preset, model, _active_jobs(), _saved_by_item(), outcomes, ours)
     s["files"] = s.pop("_files")
-    ours = db.reencoded()
     for f in s["files"]:
         f["force"] = _force_view(f, model, ours, outcomes)
     s["vmaf"] = bool(await media.vmaf_ffmpeg())
