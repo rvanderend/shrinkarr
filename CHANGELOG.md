@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.10
+
+- **Measuring for Shrink anyway runs in the background:** at 4K it can take ten minutes, longer than a phone or a reverse proxy keeps a request open, so the panel showed *Load failed* while the server went on measuring. Now *Measure quality* starts the measurement and the panel says it is running; it can be closed, and the result shows up in it (and on the tile) when it is done. (#18)
+- A measurement that reaches the VMAF target but saves too little (grain can make the new version as large as the original, or larger) now counts as *Too little gain* right away, instead of offering to shrink to a larger size. Measurements from 1.0.8 and 1.0.9 are shown the same way. (#18)
+
 ## 1.0.9
 
 - **Finding them:** the library filter *Show* has *Shrink anyway*, with the movies that qualify, biggest gain first. A tile shows a rough guess (*not measured yet*) until the movie is measured in its detail panel, then the measured size and VMAF, or that the target is out of reach. Under *Already efficient* such a movie says *Efficient, can shrink anyway*. Before, they could only be found by opening every movie. (#18)

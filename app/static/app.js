@@ -298,7 +298,7 @@ function updateStats() {
 
 function forceTileHtml(i) {
   const fo = i.force, pct = savePct(i.size, fo.estSize);
-  const foot = fo.failed ? `<span>${fo.failed === 'no_target' ? t('tile.forceNoTarget') : t('tile.noGain')}</span>`
+  const foot = fo.measuring ? `<span>${t('tile.forceMeasuring')}</span>` : fo.failed ? `<span>${fo.failed === 'no_target' ? t('tile.forceNoTarget') : t('tile.noGain')}</span>`
     : fo.measured ? `<span class="good num">−${bytes(i.size - fo.estSize)}</span><span class="num">VMAF ${fo.vmaf.toFixed(1)}</span>`
       : `<span class="good num">−${bytes(i.size - fo.estSize)}</span><span>${t('tile.forceRough')}</span>`;
   return `<div class="tile ${fo.failed ? 'dim' : ''}" data-key="${i.key}" tabindex="0">
@@ -498,9 +498,17 @@ function forceCard(d) {
   const vm = d.forceVmaf;
   const head = `<b>${t('force.title')}</b><p class="help" style="margin:6px 0 10px">${t('force.intro', { codec: esc(f.codecLabel), mbps: (f.vbr / 1e6).toFixed(0), vmaf: vm })}</p>`;
   if (!d.vmaf) return `<div class="card estimate">${head}<div class="note">${t('force.noVmaf')}</div></div>`;
+  if (d.forceMeasuring) {
+    return `<div class="card estimate">${head}<div class="note"><span class="spinner" style="width:12px;height:12px;border-width:2px"></span> ${t('force.measuringLong')}</div></div>`;
+  }
+  if (d.forceError) {
+    return `<div class="card estimate">${head}<div class="note">${t('force.failed', { msg: esc(d.forceError) })}</div>
+      <div class="actions"><button class="btn lg" id="force-measure">${I.flask} ${t('force.measureAgain')}</button></div></div>`;
+  }
   const o = fv.outcome;
   if (o && (o.result === 'no_target' || o.result === 'no_gain')) {
-    const why = o.result === 'no_target' ? t('force.noTarget', { vmaf: vm }) : t('force.noGain', { vmaf: vm, pct: o.pct });
+    const why = o.result === 'no_target' ? t('force.noTarget', { vmaf: vm })
+      : o.pct < 0 ? t('force.bigger', { vmaf: vm, pct: -o.pct }) : t('force.noGain', { vmaf: vm, pct: o.pct });
     return `<div class="card estimate">${head}<div class="note">${why} ${t('force.again')}</div>
       <div class="actions"><button class="btn lg" id="force-measure">${I.flask} ${t('force.measureAgain')}</button></div></div>`;
   }
@@ -531,6 +539,7 @@ function updateDetailBadges() {
 
 function renderDetail() {
   const { data: d, sel } = S.detail;
+  watchForce(d);
   const conv = d.files.filter((f) => f.convertible);
   const tried = d.files.filter((f) => f.outcome && !f.job);
   // When everything left to convert is already queued or running, estimate those files instead of an empty selection.
@@ -632,7 +641,8 @@ function renderDetail() {
     b.disabled = true; b.innerHTML = `<span class="spinner"></span> ${t('force.measuring')}`;
     try {
       const nd = await post('/api/estimate', { kind: d.kind, id: d.id, preset: d.preset, force: true });
-      if (S.detail?.id === d.id) { S.detail.data = nd; renderDetail(); }
+      if (S.detail?.id === d.id) { S.detail.data = nd; renderDetailKeepScroll(); }
+      loadLibrary().then(updateGrid);
     } catch (err) {
       toast(err.message, 'bad');
       openDetail(d.kind, d.id, d.preset);  // a measurement that missed the target shows why
@@ -670,6 +680,23 @@ function renderDetail() {
   $('#sel-all-eps')?.addEventListener('click', () => { d.files.filter((f) => f.convertible && !f.job).forEach((f) => sel.add(f.fileId)); renderDetailKeepScroll(); });
   $('#sel-no-eps')?.addEventListener('click', () => { sel.clear(); renderDetailKeepScroll(); });
 }
+// A Shrink anyway measurement runs on the server for minutes: while it does, the open panel asks every 5 s.
+let forcePoll = null;
+function watchForce(d) {
+  clearTimeout(forcePoll);
+  if (!d.forceMeasuring) return;
+  forcePoll = setTimeout(async () => {
+    const same = () => S.detail && S.detail.kind === d.kind && S.detail.id === d.id;
+    if (!same()) return;
+    try {
+      const nd = await api(`/api/item/${d.kind}/${d.id}?preset=${d.preset}`);
+      if (!same()) return;
+      S.detail.data = nd; renderDetailKeepScroll();
+      if (!nd.forceMeasuring) loadLibrary().then(updateGrid);
+    } catch { watchForce(d); }
+  }, 5000);
+}
+
 function renderDetailKeepScroll() {
   const dr = $('#drawer'), top = dr.scrollTop;
   const open = $$('details.fold', dr).map((x) => x.open);

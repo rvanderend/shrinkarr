@@ -192,7 +192,12 @@ def _force_view(f: dict, model: media.Model, ours: set, outcomes) -> dict | None
     out = {"candidate": True, "outcome": media.outcome(f, "force", outcomes), "measured": False}
     if m and m["q"] is not None:
         e = media.force_estimate(f, model, m)
-        out.update(measured=True, q=m["q"], vmaf=m["vmaf"], estSize=e["size"], estSeconds=e["seconds"])
+        pct = (1 - e["size"] / f["size"]) * 100
+        if pct < db.get_settings()["min_savings"]:
+            # Measured, but too little gain (a measurement from before 1.0.10 kept those, or the minimum went up).
+            out["outcome"] = out["outcome"] or {"result": "no_gain", "pct": round(pct)}
+        else:
+            out.update(measured=True, q=m["q"], vmaf=m["vmaf"], estSize=e["size"], estSeconds=e["seconds"])
     return out
 
 
@@ -215,7 +220,7 @@ def _force_summary(item: dict, files: list[dict], model: media.Model, ours: set,
         if fv and fv["candidate"]:
             o = fv["outcome"]
             est = fv["estSize"] if fv["measured"] else media.force_estimate(f, model, None)["size"]
-            return {"estSize": est, "measured": fv["measured"],
+            return {"estSize": est, "measured": fv["measured"], "measuring": f"movie:{item['id']}" in FORCE_MEASURING,
                     "vmaf": fv.get("vmaf"), "failed": o["result"] if o else None}
     return None
 
@@ -294,6 +299,9 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
         f["force"] = _force_view(f, model, ours, outcomes)
     s["vmaf"] = bool(await media.vmaf_ffmpeg())
     s["forceVmaf"] = db.get_settings()["force_vmaf"]
+    key = f"{s['kind']}:{item_id}"
+    s["forceMeasuring"] = key in FORCE_MEASURING
+    s["forceError"] = FORCE_ERRORS.get(key)
     s.update(overview=it.get("overview"), genres=it.get("genres"), network=it.get("network", ""),
              fanart=it["images"].get("fanart"), preset=preset)
     s["history"] = db.q("SELECT id, subtitle, status, message, size_before, size_after, finished FROM jobs "
@@ -347,9 +355,21 @@ async def precise_estimate(req: EstimateReq):
     return await item_detail(req.kind, req.id, preset)
 
 
+# Shrink anyway measurements that are running ("kind:id" -> started), and the last error per item. A 4K
+# measurement takes minutes, longer than a phone or a proxy keeps a request open, so it runs on its own and
+# the detail panel asks how it is going.
+FORCE_MEASURING: dict[str, float] = {}
+FORCE_ERRORS: dict[str, str] = {}
+_force_tasks: set = set()
+
+
 async def _force_measure(req: EstimateReq, preset: str, it: dict):
-    """Shrink anyway: finds the quality value that reaches the VMAF target on a few fragments of the
-    (largest) qualifying file, so the expected size is known before the job is queued."""
+    """Shrink anyway: starts the search for the quality value that reaches the VMAF target on a few fragments
+    of the (largest) qualifying file, so the expected size is known before the job is queued. Returns the
+    detail right away, with forceMeasuring; the result lands in the detail when it is done."""
+    key = f"{req.kind}:{req.id}"
+    if key in FORCE_MEASURING:
+        return await item_detail(req.kind, req.id, preset)
     ours = db.reencoded()
     files = [f for f in it["files"] if media.force_candidate(f) and (f["kind"], f["fileId"]) not in ours]
     if not files:
@@ -365,22 +385,39 @@ async def _force_measure(req: EstimateReq, preset: str, it: dict):
     dv = media.video_info(p)["dv"]
     if dv and dv["compat"] == 0:
         raise HTTPException(400, tr("dv_no_base", profile=dv["profile"]))
-    enc = await encoders.resolve()
-    target = float(db.get_settings()["force_vmaf"])
+    FORCE_MEASURING[key] = time.time()
+    FORCE_ERRORS.pop(key, None)
+    task = asyncio.create_task(_force_run(key, f))
+    _force_tasks.add(task)
+    task.add_done_callback(_force_tasks.discard)
+    return await item_detail(req.kind, req.id, preset)
+
+
+async def _force_run(key: str, f: dict):
     try:
+        enc = await encoders.resolve()
+        s = db.get_settings()
+        target = float(s["force_vmaf"])
         async with media.SAMPLE_LOCK:
             pick = await media.pick_quality(f["path"], enc, target, config.WORK_DIR / "sample" / "force-")
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(500, str(e)) from e
-    job_like = {"kind": f["kind"], "file_id": f["fileId"], "size_before": f["size"], "preset": "force"}
-    if pick["q"] is None:
+        job_like = {"kind": f["kind"], "file_id": f["fileId"], "size_before": f["size"], "preset": "force"}
         db.delete_sample(_force_key(f))
-        db.set_outcome(job_like, "no_target")
-        raise HTTPException(400, tr("force_no_target", target=target, q=min(pick["tried"])))
-    # A new measurement (for example after lowering the target) replaces what an earlier attempt found.
-    db.clear_outcome(f["kind"], f["fileId"], "force")
-    db.set_sample(_force_key(f), pick["ratio"], pick["fps"], pick["q"], pick["vmaf"])
-    return await item_detail(req.kind, req.id, preset)
+        if pick["q"] is None:
+            db.set_outcome(job_like, "no_target")
+            return
+        # Reaching the target is not enough: grain can make the new version as large as the original, or larger.
+        est = media.force_estimate(f, await _model(), pick)["size"]
+        if (1 - est / f["size"]) * 100 < s["min_savings"]:
+            db.set_outcome(job_like, "no_gain", est)
+            return
+        # A new measurement (for example after lowering the target) replaces what an earlier attempt found.
+        db.clear_outcome(f["kind"], f["fileId"], "force")
+        db.set_sample(_force_key(f), pick["ratio"], pick["fps"], pick["q"], pick["vmaf"])
+    except Exception as e:  # noqa: BLE001
+        log.exception("Shrink anyway measurement failed")
+        FORCE_ERRORS[key] = str(e) or e.__class__.__name__
+    finally:
+        FORCE_MEASURING.pop(key, None)
 
 
 @app.get("/api/cover/{app_name}/{item_id}/{kind}")
