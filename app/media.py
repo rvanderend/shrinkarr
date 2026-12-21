@@ -129,6 +129,8 @@ def outcome(f: dict, preset: str, outcomes: dict, s: dict | None = None) -> dict
         return None  # never tried, or another file since
     if o["result"] == "damaged":
         return {"result": "damaged"}
+    if o["result"] == "no_target":
+        return {"result": "no_target"} if preset == "force" else None
     if o["preset"] != preset or not o["size_after"]:
         return None
     pct = (1 - o["size_after"] / f["size"]) * 100
@@ -307,7 +309,29 @@ def video_info(p: dict) -> dict:
         "fps": fps if 1 < fps < 200 else 24.0,
         "closed_captions": bool(v.get("closed_captions")),
         "pix_fmt": pix,
+        "dv": dovi(v),
     }
+
+
+def dovi(v: dict) -> dict | None:
+    """Dolby Vision configuration of a video stream, or None."""
+    for sd in v.get("side_data_list") or []:
+        if "dv_profile" in sd:
+            return {"profile": int(sd.get("dv_profile") or 0),
+                    "compat": int(sd.get("dv_bl_signal_compatibility_id") or 0)}
+    return None
+
+
+def mark_of(p: dict) -> str | None:
+    """The SHRINKARR tag Shrinkarr writes into every file it converted (`hevc_qsv q21 + eac3`, `video copy`)."""
+    tags = (p.get("format") or {}).get("tags") or {}
+    return next((v for k, v in tags.items() if k.upper() == "SHRINKARR"), None)
+
+
+def reencoded_by_us(p: dict) -> bool:
+    """Whether Shrinkarr itself encoded the video of this file. `video copy` means only the audio changed."""
+    mark = mark_of(p)
+    return bool(mark) and not mark.startswith("video copy")
 
 
 # --- ffmpeg commands ------------------------------------------------------------
@@ -443,9 +467,10 @@ def eac3_args(i: int, s: dict) -> list[str]:
 
 def build_cmd(p: dict, src: str, dst: str, enc: dict, quality: int, hw: bool, *, ss: float | None = None,
               t: float | None = None, video_only: bool = False, cc_srt: str | None = None,
-              dts: bool = False, audio_only: bool = False, rules: dict | None = None) -> list[str]:
+              dts: bool = False, audio_only: bool = False, rules: dict | None = None, note: str = "") -> list[str]:
     """ffmpeg command for a conversion. `dts` also converts DTS tracks to E-AC3; `audio_only` copies the
-    video and only converts those. `rules` leaves out audio tracks in unwanted languages."""
+    video and only converts those. `rules` leaves out audio tracks in unwanted languages. `note` goes into
+    the SHRINKARR tag after the quality value (the VMAF of a forced job)."""
     vi = video_info(p)
     plan = plan_streams(p, dts, rules)
     cmd = [config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-nostats", "-progress", "pipe:1"]
@@ -501,7 +526,7 @@ def build_cmd(p: dict, src: str, dst: str, enc: dict, quality: int, hw: bool, *,
             for t_ in STAT_TAGS:
                 for suffix in ("", "-eng"):
                     cmd += ["-metadata:s:v:0", f"{t_}{suffix}="]
-        mark = "video copy" if audio_only else f"{encoders.codec_name(enc)} q{quality}"
+        mark = "video copy" if audio_only else f"{encoders.codec_name(enc)} q{quality}" + (f" {note}" if note else "")
         cmd += ["-metadata", f"SHRINKARR={mark}" + (" + eac3" if plan["convert"] else "")
                 + (f" - {len(plan['dropped'])} audio" if plan["dropped"] else "")]
     cmd += ["-max_muxing_queue_size", "9999", "-f", "matroska", dst]
@@ -657,13 +682,7 @@ async def sample(path: str, preset: str, enc: dict, segments: int = 3, seg_len: 
         for ss in points:
             ref = tmp / "ref.mkv"
             out = tmp / "enc.mkv"
-            copy = [config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-ss", f"{ss:.2f}",
-                    "-t", f"{seg_len}", "-i", path, "-map", f"0:{vi['stream']['index']}", "-c", "copy",
-                    "-f", "matroska", str(ref)]
-            proc = await asyncio.create_subprocess_exec(*copy, stderr=asyncio.subprocess.PIPE)
-            _, err = await proc.communicate()
-            if proc.returncode != 0:
-                raise RuntimeError(err.decode(errors="replace")[-300:])
+            await _cut(path, vi, ss, seg_len, ref)
             rp = await probe(str(ref))
             start = time.monotonic()
             try:
@@ -690,3 +709,166 @@ async def sample(path: str, preset: str, enc: dict, segments: int = 3, seg_len: 
             encoders.DEFAULT_FPS[enc["encoder"]][bucket(vi["width"], vi["height"])]
         return {"ratio": ratio, "fps": fps, "bucket": bucket(vi["width"], vi["height"]), "codec": vi["codec"],
                 "hw": hw}
+
+
+# --- Shrink anyway: video that is already efficient, re-encoded to a VMAF target ---------------------
+
+# Video bits per pixel per frame from which a file in an efficient codec is worth a look. Measured on one
+# library: HEVC encodes at 1080p mostly 0.06-0.10, 4K WEB-DL 0.12-0.13, 4K remux ~0.30, 1080p downscales
+# of UHD discs 0.3-0.5. What Shrinkarr writes itself stays well below (4K ~0.02, 1080p ~0.10 with High).
+FORCE_MIN_BPP = {"2160p": 0.10, "1080p": 0.15, "720p": 0.18, "sd": 0.20}
+FORCE_MIN_DURATION = 300   # seconds; the measurement needs room for its fragments
+FORCE_STEP = 2             # quality steps tried during the measurement
+FORCE_ROUGH_RATIO = 0.3    # video ratio for the queue estimate before anything was measured
+
+
+def bpp(f: dict) -> float:
+    pixels = f["width"] * f["height"] * f["fps"]
+    return f["vbr"] / pixels if pixels else 0.0
+
+
+def force_candidate(f: dict) -> bool:
+    """Efficient video with a bitrate that leaves room: a remux, an untouched 4K stream, a rich downscale."""
+    return (f["efficient"] and f["duration"] >= FORCE_MIN_DURATION and f["width"] > 0
+            and bpp(f) >= FORCE_MIN_BPP.get(f["bucket"], 0.15))
+
+
+def force_estimate(f: dict, model: "Model", sample: dict | None) -> dict:
+    """Size and time of a forced job: from the quality measurement, or a rough guess before it."""
+    vbytes = min(f["vbr"] * f["duration"] / 8, f["size"] * 0.97)
+    ratio = sample["ratio"] if sample else FORCE_ROUGH_RATIO
+    fps = (sample or {}).get("fps") or model.enc_fps(f["bucket"])
+    new_size = int(max(f["size"] - vbytes + vbytes * ratio, f["size"] * 0.05))
+    seconds = f["duration"] * f["fps"] / max(fps, 1) + new_size / COPY_SPEED
+    return {"size": new_size, "seconds": seconds, "convertible": True, "ratio": ratio, "sampled": bool(sample)}
+
+
+def force_range(encoder: str) -> tuple[int, int, int]:
+    """(start, finest, coarsest) quality value for the measurement: start at High, at most three steps
+    finer, and never coarser than Maximum savings."""
+    start = config.PRESETS["high"]["q"][encoder]
+    return start, start - 3 * FORCE_STEP, config.PRESETS["max"]["q"][encoder]
+
+
+def next_q(tried: dict[int, float], target: float, start: int, lo: int, hi: int) -> int | None:
+    """The next quality value to measure, or None when the answer is known. `tried` maps q -> the lowest
+    VMAF of the fragments. Coarser while the target is reached, finer while it isn't."""
+    if not tried:
+        return start
+    ok = [q for q, v in tried.items() if v >= target]
+    bad = [q for q, v in tried.items() if v < target]
+    if ok:
+        q = max(ok) + FORCE_STEP
+        if q > hi or any(b <= q for b in bad):
+            return None
+        return q
+    q = min(bad) - FORCE_STEP
+    return q if q >= lo else None
+
+
+def best_q(tried: dict[int, float], target: float) -> int | None:
+    """The coarsest (smallest file) quality value that reached the target."""
+    ok = [q for q, v in tried.items() if v >= target]
+    return max(ok) if ok else None
+
+
+_vmaf_bin: dict = {}
+
+
+async def vmaf_ffmpeg() -> str | None:
+    """The ffmpeg used for VMAF: FFMPEG_VMAF, else FFMPEG if it has libvmaf. Checked once per start."""
+    if "bin" not in _vmaf_bin:
+        _vmaf_bin["bin"] = None
+        for b in [x for x in (config.FFMPEG_VMAF, config.FFMPEG) if x]:
+            try:
+                proc = await asyncio.create_subprocess_exec(b, "-hide_banner", "-filters",
+                                                            stdout=asyncio.subprocess.PIPE,
+                                                            stderr=asyncio.subprocess.DEVNULL)
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+            except (OSError, asyncio.TimeoutError):
+                continue
+            if b" libvmaf " in out:
+                _vmaf_bin["bin"] = b
+                break
+    return _vmaf_bin["bin"]
+
+
+async def vmaf_score(ref: Path, dist: Path, proc_holder: dict | None = None) -> float:
+    """Mean VMAF of `dist` against `ref`, frame by frame. A fragment cut with -c copy has timestamps that
+    don't match its encode, so both are numbered from 0 (setpts=N) instead of matched on time."""
+    log = dist.with_suffix(".vmaf.json")
+    threads = max(1, min(os.cpu_count() or 2, 8))
+    graph = (f"[0:v]setpts=N[d];[1:v]setpts=N[r];[d][r]libvmaf=model=version={config.VMAF_MODEL}"
+             f":n_threads={threads}:log_fmt=json:log_path={log}")
+    cmd = [await vmaf_ffmpeg() or config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
+           "-i", str(dist), "-i", str(ref), "-lavfi", graph, "-f", "null", "-"]
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    if proc_holder is not None:
+        proc_holder["proc"] = proc
+    _, err = await proc.communicate()
+    try:
+        if proc.returncode != 0:
+            raise RuntimeError(f"VMAF: {err.decode(errors='replace').strip()[-300:]}")
+        return float(json.loads(log.read_text())["pooled_metrics"]["vmaf"]["mean"])
+    finally:
+        log.unlink(missing_ok=True)
+
+
+async def _cut(path: str, vi: dict, ss: float, seg_len: float, dst: Path):
+    """A fragment of the video stream, copied without re-encoding."""
+    cmd = [config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-ss", f"{ss:.2f}",
+           "-t", f"{seg_len}", "-i", path, "-map", f"0:{vi['stream']['index']}", "-c", "copy",
+           "-f", "matroska", str(dst)]
+    proc = await asyncio.create_subprocess_exec(*cmd, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode(errors="replace")[-300:])
+
+
+async def pick_quality(path: str, enc: dict, target: float, prefix: Path, segments: int = 3,
+                       seg_len: float = 10.0, proc_holder: dict | None = None, check=None) -> dict:
+    """Finds the coarsest quality value whose encode of a few fragments still reaches `target` VMAF on
+    every fragment. Returns {"q", "vmaf", "ratio", "fps", "tried"}; q is None when even the finest value
+    tried stays below the target. Files are written as <prefix>*, and removed afterwards."""
+    p = await probe(path)
+    vi = video_info(p)
+    dur = duration_of(p)
+    if dur < seg_len * (segments + 1):
+        raise RuntimeError("The file is too short for a quality measurement")
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    start, lo, hi = force_range(enc["encoder"])
+    refs = [Path(f"{prefix}ref{i}.mkv") for i in range(segments)]
+    out = Path(f"{prefix}enc.mkv")
+    tried: dict[int, float] = {}
+    sizes: dict[int, float] = {}
+    fps_list: list[float] = []
+    try:
+        for i, ref in enumerate(refs):
+            await _cut(path, vi, dur * (i + 1) / (segments + 1), seg_len, ref)
+        src_total = sum(r.stat().st_size for r in refs)
+        q = next_q(tried, target, start, lo, hi)
+        while q is not None:
+            worst, enc_total = 101.0, 0.0
+            for ref in refs:
+                if check:
+                    check()
+                rp = await probe(str(ref))
+                res = await run_ffmpeg(build_cmd(rp, str(ref), str(out), enc, q, False, video_only=True),
+                                       proc_holder=proc_holder)
+                if res.get("fps"):
+                    with suppress(ValueError):
+                        fps_list.append(float(res["fps"]))
+                enc_total += out.stat().st_size
+                worst = min(worst, await vmaf_score(ref, out, proc_holder))
+                if worst < target:
+                    break  # this value doesn't make it; the other fragments won't change that
+            tried[q] = round(worst, 2)
+            if worst >= target:
+                sizes[q] = enc_total / src_total if src_total else 1.0
+            q = next_q(tried, target, start, lo, hi)
+    finally:
+        for f in [*refs, out]:
+            f.unlink(missing_ok=True)
+    best = best_q(tried, target)
+    fps = statistics.median(fps_list) if fps_list else 0.0
+    return {"q": best, "vmaf": tried.get(best), "ratio": sizes.get(best), "fps": fps, "tried": tried}

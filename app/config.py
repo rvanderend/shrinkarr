@@ -19,6 +19,11 @@ WORK_DIR = Path(env("WORK_DIR", "/work"))
 DATA_DIR = Path(env("DATA_DIR", "/var/lib/shrinkarr"))
 FFMPEG = env("FFMPEG", "ffmpeg")
 FFPROBE = env("FFPROBE", "ffprobe")
+# An ffmpeg with libvmaf, only for measuring quality ("Shrink anyway"). jellyfin-ffmpeg is built without it;
+# when FFMPEG itself has libvmaf, that one is used and this can stay empty.
+FFMPEG_VMAF = env("FFMPEG_VMAF", "")
+# VMAF model for the measurement: the 1080p model is stricter than vmaf_4k_v0.6.1, also on 4K sources.
+VMAF_MODEL = env("VMAF_MODEL", "vmaf_v0.6.1")
 VAINFO = env("VAINFO", "/usr/lib/jellyfin-ffmpeg/vainfo")
 PORT = int(env("PORT", "8080"))
 # Seconds without any progress (frames, time or output size) after which ffmpeg is stopped; 0 turns it off.
@@ -55,6 +60,7 @@ DEFAULT_SETTINGS = {
     "gpu_device": "",              # /dev/dri/renderD128 (empty = first one found)
     "preset": "balanced",
     "min_savings": 15,             # percent; less gain = keep the original
+    "force_vmaf": 95,              # "Shrink anyway": the VMAF the new version must reach, per file
     "keep_days": 0,                # keep replaced originals this many days (0 = delete right away)
     "dts_to_eac3": False,          # convert DTS audio to E-AC3, also in files whose video is already efficient
     "rename_codec": False,         # update codec words in the file name (x264 -> x265, DTS -> DDP5.1)

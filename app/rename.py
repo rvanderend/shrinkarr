@@ -20,9 +20,7 @@ log = logging.getLogger("shrinkarr.rename")
 STATE: dict = {"busy": False, "stage": "", "done": 0, "total": 0, "items": [], "errors": []}
 
 
-def mark_of(p: dict) -> str | None:
-    tags = (p.get("format") or {}).get("tags") or {}
-    return next((v for k, v in tags.items() if k.upper() == "SHRINKARR"), None)
+mark_of = media.mark_of
 
 
 def plan(path: Path, p: dict) -> Path | None:

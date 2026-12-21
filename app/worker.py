@@ -24,9 +24,10 @@ CANCEL_GRACE = 10  # seconds ffmpeg gets to stop after SIGTERM when a job is can
 class Skip(Exception):
     """Not an error, but the original stays (for example too little gain)."""
 
-    def __init__(self, msg: str, size_after: int | None = None):
+    def __init__(self, msg: str, size_after: int | None = None, result: str = "no_gain"):
         super().__init__(msg)
-        self.size_after = size_after  # too little gain: the size of the new version
+        self.size_after = size_after  # too little gain: the size of the new version (forced: as measured)
+        self.result = result          # no_target: a forced job can't reach the VMAF target
 
 
 class Damaged(Exception):
@@ -192,8 +193,9 @@ class Worker:
             db.update_job(jid, status="cancelled", stage="cancelled", finished=time.time())
         except Skip as e:
             db.update_job(jid, status="skipped", stage="skipped", message=str(e), finished=time.time())
-            if e.size_after:
-                db.set_outcome(job, "no_gain", e.size_after)
+            if e.size_after or e.result == "no_target":
+                # A forced job has its own outcome, apart from the presets.
+                db.set_outcome({**job, "preset": "force"} if job.get("force") else job, e.result, e.size_after)
         except Damaged as e:
             db.update_job(jid, status="failed", stage="damaged", message=str(e), finished=time.time())
             db.set_outcome(job, "damaged")
@@ -204,6 +206,9 @@ class Worker:
                 db.update_job(jid, status="failed", stage="failed", message=str(e), log=e.log,
                               finished=time.time())
         except Exception as e:  # noqa: BLE001
+            if self.cancel_requested:  # a VMAF measurement that was stopped
+                db.update_job(jid, status="cancelled", stage="cancelled", finished=time.time())
+                return
             log.exception("Job %s failed", jid)
             db.update_job(jid, status="failed", stage="failed", message=f"{type(e).__name__}: {e}",
                           finished=time.time())
@@ -246,10 +251,20 @@ class Worker:
         dts = bool(db.get_settings()["dts_to_eac3"])
         rules = media.audio_rules(db.get_settings())
         plan = media.plan_streams(p, dts, rules)
-        # Video already efficient: only the audio, if there is DTS to convert.
-        audio_only = vi["codec"] in media.EFFICIENT
+        # Video already efficient: only the audio, if there is DTS to convert. A forced job re-encodes it anyway.
+        force = bool(job.get("force")) and vi["codec"] in media.EFFICIENT
+        audio_only = vi["codec"] in media.EFFICIENT and not force
         if audio_only and not plan["convert"]:
             raise Skip(tr("already", codec=vi["codec"].upper()))
+        if force:
+            # Never a second generation of our own encode.
+            if media.reencoded_by_us(p):
+                raise Skip(tr("force_ours"))
+            # Dolby Vision is dropped when re-encoding. Profile 5 has no HDR10/SDR base layer: wrong colours.
+            if vi["dv"] and vi["dv"]["compat"] == 0:
+                raise Skip(tr("dv_no_base", profile=vi["dv"]["profile"]))
+            if not await media.vmaf_ffmpeg():
+                raise Skip(tr("force_no_vmaf"))
         if plan["unsupported_subs"]:
             raise Skip(tr("bad_subs", codecs=", ".join(plan["unsupported_subs"])))
         dur = media.duration_of(p)
@@ -257,6 +272,25 @@ class Worker:
         if shutil.disk_usage(config.WORK_DIR).free < st.st_size * 1.1:
             raise RuntimeError(tr("no_space_work", path=config.WORK_DIR))
         db.update_job(jid, size_before=st.st_size)
+
+        # 1b. Forced: measure which quality value reaches the VMAF target, before hours of encoding.
+        note = ""
+        if force:
+            s = db.get_settings()
+            target = float(s["force_vmaf"])
+            db.update_job(jid, stage="measure", progress=0, eta=None)
+            pick = await media.pick_quality(src, enc, target, config.WORK_DIR / f"job-{jid}-",
+                                            proc_holder=self.proc, check=self._check_cancel)
+            self._check_cancel()
+            if pick["q"] is None:
+                raise Skip(tr("force_no_target", target=target, q=min(pick["tried"])), result="no_target")
+            q = pick["q"]
+            est = int(st.st_size - src_vbytes + src_vbytes * pick["ratio"])
+            est_pct = (1 - est / st.st_size) * 100
+            if est_pct < s["min_savings"]:
+                raise Skip(tr("force_little", pct=est_pct, min=s["min_savings"], vmaf=pick["vmaf"]), est)
+            note = f"vmaf {pick['vmaf']:.1f}"
+            db.update_job(jid, est_size=est)
 
         # 2. Keep closed captions in the video stream as SRT
         cc_path = None
@@ -289,7 +323,7 @@ class Worker:
 
         try:
             res = await media.run_ffmpeg(media.build_cmd(p, src, str(out), enc, q, hw, cc_srt=cc_path,
-                                                         dts=dts, audio_only=audio_only, rules=rules),
+                                                         dts=dts, audio_only=audio_only, rules=rules, note=note),
                                          on_progress, self.proc)
         except media.FFmpegError as e:
             self._check_cancel()
@@ -299,7 +333,7 @@ class Worker:
             db.update_job(jid, stage="encode_sw", progress=0)
             hw = False
             res = await media.run_ffmpeg(media.build_cmd(p, src, str(out), enc, q, False, cc_srt=cc_path,
-                                                         dts=dts, audio_only=audio_only, rules=rules),
+                                                         dts=dts, audio_only=audio_only, rules=rules, note=note),
                                          on_progress, self.proc)
         self._check_cancel()
         enc_seconds = time.monotonic() - started
@@ -340,7 +374,7 @@ class Worker:
         ratio = new_vbytes / src_vbytes if src_vbytes else None
         pixels = max(vi["width"] * vi["height"], 1) * vi["fps"]
         src_bpp = src_vbytes * 8 / dur / pixels if dur else 0
-        if not audio_only:
+        if not audio_only and not force:  # a forced job's quality value is not the preset's
             # Converted audio would skew the ratio: then only the size reported for the video stream counts.
             if plan["convert"] and not res.get("video_bytes"):
                 ratio = None
@@ -421,7 +455,8 @@ class Worker:
         except Exception as e:  # noqa: BLE001
             notes.append(tr("plex_failed", err=e))
         asyncio.create_task(self._refresh_later(job["kind"], job["arr_id"]))
-        msg = tr("smaller", pct=saved_pct) + (tr("plus_cc") if cc_path else "") + \
+        msg = tr("smaller", pct=saved_pct) + (tr("plus_vmaf", vmaf=pick["vmaf"], q=q) if force else "") + \
+            (tr("plus_cc") if cc_path else "") + \
             (tr("plus_eac3", n=len(plan["convert"])) if plan["convert"] else "") + \
             (tr("plus_dropped", n=len(plan["dropped"]), list=", ".join(
                 media.track_label(s) for s in plan["dropped"])) if plan["dropped"] else "") + \
@@ -431,7 +466,7 @@ class Worker:
             extra.update(kept_path=str(kept), kept_until=time.time() + keep_days * 86400, orig_path=src)
         if renamed:
             extra["renamed"] = json.dumps(renamed)
-        return {"size_after": new_size, "message": msg, "path": str(final), **extra}
+        return {"size_after": new_size, "message": msg, "path": str(final), "video": int(not audio_only), **extra}
 
     async def _wait_for_viewers(self, jid: int, src: str):
         start = time.monotonic()

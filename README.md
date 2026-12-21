@@ -110,6 +110,19 @@ Settings → Automatic conversion → **Set up the webhooks in Sonarr/Radarr** c
 
 The webhook address must be reachable from Sonarr/Radarr without a login. By default it's the LAN address of the container; the URL contains a secret token.
 
+### Shrink anyway (video that is already HEVC or AV1)
+
+A movie whose video is already efficient is normally left alone. Some of those still have a lot of room: a 4K remux (~60 Mbps), an untouched 4K stream from a streaming service (~24 Mbps), or a 1080p downscale of a UHD disc at 15–20 Mbps. A fixed preset doesn't work for these: in a test on an Intel UHD 770, `global_quality` 19 gave VMAF 96 on a 4K WEB-DL but 92.5 on a 4K remux, and a grainy, dark 1080p HDR file stayed below 95 even at 15. So these files get a quality target instead of a preset:
+
+- The detail panel offers **Shrink anyway** only for a file whose video bitrate per pixel is well above normal (`FORCE_MIN_BPP` in `app/media.py`: 0.10 bits per pixel per frame at 2160p, 0.15 at 1080p), and never for a file whose video Shrinkarr encoded itself (its job history, and the `SHRINKARR` tag in the file).
+- **Measure quality** encodes three 10-second fragments and measures each against the original with VMAF. It starts at the High value and goes coarser while every fragment reaches the target (Settings → Encoding, VMAF 95 by default), or finer, at most three steps, until one does. The panel then shows the quality value and the expected size; the confirm repeats it.
+- The job measures again before encoding. When the target can't be reached, or the expected gain is below the minimum savings, the original stays and the panel says why. After the encode the usual checks apply. The `SHRINKARR` tag gets the VMAF (`hevc_qsv q17 vmaf 95.6`).
+- Dolby Vision is dropped, HDR10 stays. Profile 5 (no HDR10/SDR base layer) is skipped, because its colours would be wrong.
+
+The VMAF model is `vmaf_v0.6.1` (`VMAF_MODEL`), which is stricter than `vmaf_4k_v0.6.1`, also on 4K. VMAF was made for SDR video; on HDR it is a good guide, not the last word.
+
+**This needs an ffmpeg with libvmaf.** jellyfin-ffmpeg is built without it, so encoding stays on jellyfin-ffmpeg and a second ffmpeg is used only to measure: set `FFMPEG_VMAF=/path/to/ffmpeg` in `/etc/shrinkarr/config.env` and restart. It only needs software decoding and the `libvmaf` filter with built-in models. If `FFMPEG` itself has libvmaf, nothing needs to be set. Without one, the panel says that Shrink anyway is not available.
+
 ## Home Assistant
 
 The `custom_components/shrinkarr` folder is an integration for Home Assistant (2025.1 or newer): sensors, controls and a dashboard card that follows your theme.

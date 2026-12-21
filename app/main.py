@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import arr, auth, auto, config, db, encoders, gpu, media, rename
+from .i18n import tr
 from .worker import WORKER, in_window, writable
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -174,6 +175,27 @@ def _file_view(f: dict, preset: str, model: media.Model, sample, active, outcome
             "toEac3": e["convertible"] and media.audio_work(f), "dropLangs": _drop_langs(f) if e["convertible"] else []}
 
 
+def _force_key(f: dict) -> str:
+    return f"{f['kind']}:{f['fileId']}:force"
+
+
+def _force_view(f: dict, model: media.Model, ours: set, outcomes) -> dict | None:
+    """Shrink anyway for a file whose video is already efficient: whether it qualifies, and what the
+    quality measurement found. None for files that are converted the normal way."""
+    if not f["efficient"]:
+        return None
+    if (f["kind"], f["fileId"]) in ours:
+        return {"candidate": False, "reason": "ours"}
+    if not media.force_candidate(f):
+        return {"candidate": False, "reason": "low"}
+    m = db.get_sample(_force_key(f))
+    out = {"candidate": True, "outcome": media.outcome(f, "force", outcomes), "measured": False}
+    if m and m["q"] is not None:
+        e = media.force_estimate(f, model, m)
+        out.update(measured=True, q=m["q"], vmaf=m["vmaf"], estSize=e["size"], estSeconds=e["seconds"])
+    return out
+
+
 def _drop_langs(f: dict) -> list[str]:
     """Languages Sonarr/Radarr report for a file that the language rules would leave out (by code only)."""
     keep = media.audio_rules(db.get_settings())["keep"]
@@ -248,8 +270,14 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
     it = arr.LIB.item(kind, item_id)
     if not it:
         raise HTTPException(404, "not found")
-    s = _summary(it, preset, await _model(), _active_jobs(), _saved_by_item(), db.outcomes())
+    model, outcomes = await _model(), db.outcomes()
+    s = _summary(it, preset, model, _active_jobs(), _saved_by_item(), outcomes)
     s["files"] = s.pop("_files")
+    ours = db.reencoded()
+    for f in s["files"]:
+        f["force"] = _force_view(f, model, ours, outcomes)
+    s["vmaf"] = bool(await media.vmaf_ffmpeg())
+    s["forceVmaf"] = db.get_settings()["force_vmaf"]
     s.update(overview=it.get("overview"), genres=it.get("genres"), network=it.get("network", ""),
              fanart=it["images"].get("fanart"), preset=preset)
     s["history"] = db.q("SELECT id, subtitle, status, message, size_before, size_after, finished FROM jobs "
@@ -269,6 +297,7 @@ class EstimateReq(BaseModel):
     kind: str
     id: int
     preset: str | None = None
+    force: bool = False   # measure the quality value for Shrink anyway instead
 
 
 @app.post("/api/estimate")
@@ -278,6 +307,8 @@ async def precise_estimate(req: EstimateReq):
     it = arr.LIB.item(req.kind, req.id)
     if not it:
         raise HTTPException(404, "not found")
+    if req.force:
+        return await _force_measure(req, preset, it)
     files = [f for f in it["files"] if not f["efficient"] and f["duration"] > 60]
     if not files:
         raise HTTPException(400, "nothing")
@@ -297,6 +328,38 @@ async def precise_estimate(req: EstimateReq):
     for r in results:
         db.add_observation(preset, r["bucket"], r["codec"], r["ratio"],
                            r["fps"] if r["hw"] or enc["encoder"] == "cpu" else None, "sample", enc["encoder"])
+    return await item_detail(req.kind, req.id, preset)
+
+
+async def _force_measure(req: EstimateReq, preset: str, it: dict):
+    """Shrink anyway: finds the quality value that reaches the VMAF target on a few fragments of the
+    (largest) qualifying file, so the expected size is known before the job is queued."""
+    ours = db.reencoded()
+    files = [f for f in it["files"] if media.force_candidate(f) and (f["kind"], f["fileId"]) not in ours]
+    if not files:
+        raise HTTPException(400, tr("force_none"))
+    if not await media.vmaf_ffmpeg():
+        raise HTTPException(400, tr("force_no_vmaf"))
+    if WORKER.current:
+        raise HTTPException(409, "busy")
+    f = max(files, key=lambda x: x["size"])
+    p = await media.probe(f["path"])
+    if media.reencoded_by_us(p):
+        raise HTTPException(400, tr("force_ours"))
+    dv = media.video_info(p)["dv"]
+    if dv and dv["compat"] == 0:
+        raise HTTPException(400, tr("dv_no_base", profile=dv["profile"]))
+    enc = await encoders.resolve()
+    target = float(db.get_settings()["force_vmaf"])
+    try:
+        pick = await media.pick_quality(f["path"], enc, target, config.WORK_DIR / "sample" / "force-")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, str(e)) from e
+    job_like = {"kind": f["kind"], "file_id": f["fileId"], "size_before": f["size"], "preset": "force"}
+    if pick["q"] is None:
+        db.set_outcome(job_like, "no_target")
+        raise HTTPException(400, tr("force_no_target", target=target, q=min(pick["tried"])))
+    db.set_sample(_force_key(f), pick["ratio"], pick["fps"], pick["q"], pick["vmaf"])
     return await item_detail(req.kind, req.id, preset)
 
 
@@ -321,12 +384,16 @@ class EnqueueItem(BaseModel):
 class EnqueueReq(BaseModel):
     items: list[EnqueueItem]
     preset: str | None = None
+    force: bool = False   # Shrink anyway: re-encode efficient video with a high bitrate to the VMAF target
 
 
 @app.post("/api/jobs")
 async def enqueue(req: EnqueueReq):
     preset = _preset(req.preset)
     model, outcomes = await _model(), db.outcomes()
+    ours = db.reencoded() if req.force else set()
+    if req.force and not await media.vmaf_ffmpeg():
+        raise HTTPException(400, tr("force_no_vmaf"))
     added = read_only = 0
     for ref in req.items:
         it = arr.LIB.item(ref.kind, ref.id)
@@ -336,19 +403,29 @@ async def enqueue(req: EnqueueReq):
         for f in it["files"]:
             if ref.fileIds is not None and f["fileId"] not in ref.fileIds:
                 continue
-            if not media.needs_work(f) or db.active_job_for(f["kind"], f["fileId"]):
+            if db.active_job_for(f["kind"], f["fileId"]):
+                continue
+            if req.force:
+                if not media.force_candidate(f) or (f["kind"], f["fileId"]) in ours:
+                    continue
+            elif not media.needs_work(f):
                 continue
             # A whole title skips files that were tried before; picked files (the detail view) go anyway.
-            if ref.fileIds is None and media.outcome(f, preset, outcomes):
+            if ref.fileIds is None and media.outcome(f, "force" if req.force else preset, outcomes):
                 continue
             if not writable(Path(f["path"]).parent):
                 read_only += 1
                 continue
-            e = media.estimate(f, f["size"], preset, model, sample)
+            if req.force:
+                m = db.get_sample(_force_key(f))
+                e = media.force_estimate(f, model, m if m and m["q"] is not None else None)
+            else:
+                e = media.estimate(f, f["size"], preset, model, sample)
             title = f"{it['title']} ({it['year']})" if it["kind"] == "movie" and it.get("year") else it["title"]
             db.add_job(kind=f["kind"], arr_id=it["id"], file_id=f["fileId"], title=title,
                        subtitle=f["label"] if f["kind"] == "episode" else f["quality"], path=f["path"],
-                       preset=preset, size_before=f["size"], est_size=e["size"], est_seconds=e["seconds"])
+                       preset=preset, size_before=f["size"], est_size=e["size"], est_seconds=e["seconds"],
+                       force=int(req.force))
             added += 1
     WORKER.wake.set()
     return {"added": added, "readOnly": read_only}
@@ -356,7 +433,7 @@ async def enqueue(req: EnqueueReq):
 
 JOB_COLS = ("id, kind, arr_id, file_id, title, subtitle, path, preset, status, stage, progress, fps, speed, eta, "
             "cur_size, size_before, size_after, est_size, est_seconds, message, position, created, started, finished, "
-            "source, not_before, kept_path, kept_until")
+            "source, not_before, kept_path, kept_until, force")
 
 
 @app.get("/api/jobs")
@@ -373,7 +450,7 @@ async def jobs():
     return {"state": WORKER.state, "queue": queue, "recent": recent, "totals": {**tot, "failed": failed},
             "paused": s["paused"], "window": f"{s['window_start']}–{s['window_end']}",
             "bypass": bool(db.get_state("window_bypass")) and s["window_enabled"] and not in_window(s),
-            "autoWindow": f"{s['auto_window_start']}–{s['auto_window_end']}"}
+            "autoWindow": f"{s['auto_window_start']}–{s['auto_window_end']}", "forceVmaf": s["force_vmaf"]}
 
 
 @app.post("/api/queue/start-now")

@@ -459,6 +459,29 @@ function triedBanner(d, tried) {
     ${noGain.length ? `<div class="seg" id="d-preset">${['high', 'balanced', 'max'].map((k) => `<button data-v="${k}" class="${d.preset === k ? 'on' : ''}">${presetLabel(k)}</button>`).join('')}</div>` : ''}</div>`;
 }
 
+// Shrink anyway: a movie whose video is already efficient but has a high bitrate. First measure the quality
+// value that reaches the VMAF target, then queue it with the expected size in the confirm.
+function forceCard(d) {
+  const f = d.kind === 'movie' ? d.files[0] : null;
+  const fv = f?.force;
+  if (!fv?.candidate || f.job) return '';
+  const vm = d.forceVmaf;
+  const head = `<b>${t('force.title')}</b><p class="help" style="margin:6px 0 10px">${t('force.intro', { codec: esc(f.codecLabel), mbps: (f.vbr / 1e6).toFixed(0), vmaf: vm })}</p>`;
+  if (!d.vmaf) return `<div class="card estimate">${head}<div class="note">${t('force.noVmaf')}</div></div>`;
+  const o = fv.outcome;
+  if (o && o.result === 'no_target') return `<div class="banner warn">${t('force.noTarget', { vmaf: vm })}</div>`;
+  if (o && o.result === 'no_gain') return `<div class="banner warn">${t('force.noGain', { vmaf: vm, pct: o.pct })}</div>`;
+  if (!fv.measured) {
+    return `<div class="card estimate">${head}<div class="actions">
+      <button class="btn lg" id="force-measure">${I.flask} ${t('force.measure')}</button></div></div>`;
+  }
+  const pct = savePct(f.size, fv.estSize);
+  return `<div class="card estimate">${head}
+    <div class="note">${icon('flask', 15)} ${t('force.result', { vmaf: fv.vmaf.toFixed(1), q: fv.q, size: bytes(fv.estSize), pct })}</div>
+    <div class="actions"><button class="btn grad lg" id="force-go">${I.shrink} ${t('force.go', { size: bytes(fv.estSize) })}</button>
+      <button class="btn lg" id="force-measure">${I.flask} ${t('force.measure')}</button></div></div>`;
+}
+
 const jobBadge = (j) => (j ? `<span class="badge accent" data-job="${j.id}">${jobBadgeInner(j)}</span>` : '');
 function jobBadgeInner(j) {
   return j.status === 'running' ? `<span class="spinner" style="width:10px;height:10px;border-width:2px"></span> ${esc(stage(j.stage))} ${Math.round((j.progress || 0) * 100)}%`
@@ -549,6 +572,7 @@ function renderDetail() {
           <button class="btn lg" id="sample-btn" title="${t('detail.sampleTitle')}">${I.flask} ${t('detail.sample')}</button>
         </div>
       </div>` : tried.length ? triedBanner(d, tried) : `<div class="banner info">${icon('check', 18)} ${isSeries ? t('detail.allEfficientSeries') : t('detail.allEfficientMovie')}</div>`}
+      ${conv.length ? '' : forceCard(d)}
       ${filesHtml}
       ${hist}
     </div>`;
@@ -568,6 +592,29 @@ function renderDetail() {
       await pollJobs();
       openDetail(d.kind, d.id, d.preset);
       loadLibrary().then(updateGrid);
+    } catch (err) { toast(err.message, 'bad'); }
+  });
+  $('#force-measure')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; b.innerHTML = `<span class="spinner"></span> ${t('force.measuring')}`;
+    try {
+      const nd = await post('/api/estimate', { kind: d.kind, id: d.id, preset: d.preset, force: true });
+      if (S.detail?.id === d.id) { S.detail.data = nd; renderDetail(); }
+    } catch (err) {
+      toast(err.message, 'bad');
+      openDetail(d.kind, d.id, d.preset);  // a measurement that missed the target shows why
+    }
+  });
+  $('#force-go')?.addEventListener('click', async (e) => {
+    const f = d.files[0], fv = f.force;
+    if (!confirm(t('force.confirm', { size: bytes(fv.estSize), pct: savePct(f.size, fv.estSize), vmaf: d.forceVmaf }))) return;
+    e.currentTarget.disabled = true;
+    try {
+      const r = await post('/api/jobs', { items: [{ kind: d.kind, id: d.id, fileIds: [f.fileId] }], preset: d.preset, force: true });
+      toast(t('toast.added', { n: r.added }), r.added ? 'good' : 'bad');
+      if (r.readOnly) toast(t('toast.readOnly', { n: r.readOnly }), 'bad');
+      await pollJobs();
+      openDetail(d.kind, d.id, d.preset);
     } catch (err) { toast(err.message, 'bad'); }
   });
   $('#sample-btn')?.addEventListener('click', async (e) => {
@@ -601,7 +648,8 @@ function renderDetailKeepScroll() {
 // ==========================================================================
 // Queue
 // ==========================================================================
-const autoBadge = (j) => (j.source === 'auto' ? `<span class="badge">${t('queue.auto')}</span>` : '');
+const autoBadge = (j) => (j.source === 'auto' ? `<span class="badge">${t('queue.auto')}</span>` : '') +
+  (j.force ? `<span class="badge">${t('queue.force', { vmaf: S.jobs?.forceVmaf ?? '' })}</span>` : '');
 function autoWhen(j) {
   if (j.source !== 'auto' || j.status !== 'queued') return '';
   const nb = j.not_before && j.not_before * 1000 > Date.now() ? ' · ' + t('queue.notBefore', { time: clock(j.not_before) }) : '';

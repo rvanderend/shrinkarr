@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Shrink anyway:** a movie whose video is already HEVC or AV1 but has a high bitrate (a remux, an untouched 4K stream) gets *Shrink anyway* in its detail panel. Instead of a preset, the quality value is measured per file with VMAF on a few fragments, so the new version reaches a target (VMAF 95 by default, Settings → Encoding); the expected size is shown before the confirm. Files with a normal bitrate and files Shrinkarr encoded itself don't get the option. When the target is out of reach or the gain is too small, the original stays. Dolby Vision is dropped (HDR10 stays); profile 5 is skipped. Needs an ffmpeg with libvmaf next to jellyfin-ffmpeg (`FFMPEG_VMAF`). (#18)
+
 ## 1.0.7
 
 - **A hanging conversion no longer holds up the queue:** when ffmpeg makes no progress (frames, time and output size stay the same) for 5 minutes, it is stopped. A hanging hardware decoder (seen with `h264_qsv` on an old 540p file) kept ffmpeg alive without output or an exit code, so the job stayed at 0% forever, also after a restart. Now the conversion is tried again with software decoding, and if that hangs too, the job fails with *ffmpeg made no progress for 5 minutes* and the next one starts. The time can be changed with `FFMPEG_STALL_TIMEOUT` (seconds, `0` turns it off). (#20)
