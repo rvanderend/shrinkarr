@@ -126,7 +126,7 @@ async function renderLibrary() {
     if (k === 'preset') {
       S.preset = v; store.set('preset', S.preset); renderChips(); await loadLibrary(); updateGrid(); return;
     }
-    f[k] = v; saveFilters(); renderChips(); updateGrid();
+    f[k] = v; saveFilters(); renderChips(); updateGrid(); updateSelectionBar();
   };
   $('#chips').addEventListener('change', (e) => { if (e.target.dataset.k) setChip(e.target.dataset.k, e.target.value); });
   $('#chips').addEventListener('click', async (e) => {
@@ -140,7 +140,7 @@ async function renderLibrary() {
       return;
     }
     const b = e.target.closest('.chip-x'); if (!b) return;
-    f[b.dataset.k] = 'all'; saveFilters(); renderChips(); updateGrid();
+    f[b.dataset.k] = 'all'; saveFilters(); renderChips(); updateGrid(); updateSelectionBar();
   });
   $('#chips').addEventListener('keydown', (e) => {
     const menu = e.target.closest('.chip-menu');
@@ -176,8 +176,9 @@ function filtered() {
     && (f.root === 'all' || i.root === f.root)
     && (!q || i.title.toLowerCase().includes(q))
     && (f.show === 'all' || (f.show === 'todo' && i.convertible > 0) || (f.show === 'efficient' && i.convertible === 0)
-      || (f.show === 'queued' && i.queued > 0) || (f.show === 'dts' && i.dts > 0)));
-  const sv = (i) => i.size - i.estSize;
+      || (f.show === 'queued' && i.queued > 0) || (f.show === 'dts' && i.dts > 0) || (f.show === 'force' && i.force > 0)));
+  // Shrink anyway: what counts is the gain of re-encoding the efficient files, not the normal estimate.
+  const sv = (i) => (f.show === 'force' ? i.forceSize - i.forceEst : i.size - i.estSize);
   const sorters = {
     savings: (a, b) => sv(b) - sv(a),
     size: (a, b) => b.size - a.size,
@@ -230,7 +231,7 @@ function renderChips() {
       ${pick}
       ${active ? `<button class="chip-x" data-k="${k}" aria-label="${esc(t('chip.remove', { name: title }))}">${I.x}</button>` : ''}</span>`;
   };
-  const show = ['todo', 'efficient', 'queued', 'dts', 'all'].map((k) => [k, t('show.' + k)]);
+  const show = ['todo', 'efficient', 'force', 'queued', 'dts', 'all'].map((k) => [k, t('show.' + k)]);
   const sort = ['savings', 'size', 'pct', 'quick', 'name'].map((k) => [k, t('sort.' + k)]);
   $('#chips').innerHTML = [
     chip('show', t('chip.show'), show, f.show, f.show !== 'all'),
@@ -292,15 +293,19 @@ function updateStats() {
 }
 
 function tileHtml(i) {
-  const savings = i.size - i.estSize;
-  const pct = savePct(i.size, i.estSize);
-  const eff = i.convertible === 0;
+  // With the Shrink anyway filter a tile shows the gain of re-encoding its efficient video.
+  const fm = forceMode() && i.force > 0;
+  const est = fm ? i.size - i.forceSize + i.forceEst : i.estSize;
+  const savings = i.size - est;
+  const pct = savePct(i.size, est);
+  const eff = !fm && i.convertible === 0;
   const isHevc = ['HEVC', 'AV1', 'VP9'].includes(i.codec);
   const sub = i.kind === 'movie' ? `${i.year || ''}${i.rootLabel ? ' · ' + esc(i.rootLabel) : ''}` : `${i.year || ''} · ${t('tile.eps', { n: i.fileCount })}`;
   let foot;
   if (eff && i.damaged) foot = `<span class="bad">${t('tile.damaged')}</span>`;
   else if (eff && i.saved) foot = `<span class="good">✓ ${t('tile.saved', { size: bytes(i.saved) })}</span>`;
   else if (eff) foot = `<span>${i.noGain ? t('tile.noGain') : t('tile.efficient')}</span>`;
+  else if (fm) foot = `<span class="good num">−${bytes(savings)}</span><span class="num">VMAF ${S.lib.forceVmaf}</span>`;
   else foot = `<span class="good num">−${bytes(savings)}</span><span class="num">~${dur(i.estSeconds)}</span>`;
   const partial = !eff && i.kind === 'series' && i.convertible < i.fileCount ? ` · ${t('tile.todo', { n: i.convertible })}` : '';
   return `<div class="tile ${eff ? 'dim' : ''} ${S.selected.has(i.key) ? 'selected' : ''}" data-key="${i.key}" tabindex="0">
@@ -315,7 +320,7 @@ function tileHtml(i) {
     <div class="meta">
       <div class="title">${esc(i.title)}</div>
       <div class="sub">${sub}${partial}</div>
-      ${eff ? '' : `<div class="sizes num"><span>${bytes(i.size)}</span><span class="arrow">→</span><span class="good">~${bytes(i.estSize)}</span></div>
+      ${eff ? '' : `<div class="sizes num"><span>${bytes(i.size)}</span><span class="arrow">→</span><span class="good">~${bytes(est)}</span></div>
       <div class="meter thin"><i style="width:${Math.max(3, 100 - pct)}%"></i></div>`}
       <div class="foot">${foot}</div>
     </div>
@@ -355,7 +360,7 @@ function onTileClick(e) {
   const key = el.dataset.key;
   if (S.selecting) {
     const item = S.lib.items.find((i) => i.key === key);
-    if (!item || item.convertible === 0) { toast(t('lib.alreadyEfficient')); return; }
+    if (!item || !selectable(item)) { toast(t(forceMode() ? 'lib.noForce' : 'lib.alreadyEfficient')); return; }
     if (S.selected.has(key)) S.selected.delete(key); else S.selected.add(key);
     el.classList.toggle('selected', S.selected.has(key));
     updateSelectionBar();
@@ -365,27 +370,35 @@ function onTileClick(e) {
   location.hash = `#/item/${kind}/${id}`;
 }
 
+// With the "Shrink anyway" filter, selecting queues forced jobs: each measures its own quality value first.
+const forceMode = () => S.f.show === 'force';
+const selectable = (i) => (forceMode() ? i.force > 0 : i.convertible > 0);
+
 function updateSelectionBar() {
   const bar = $('#selection-bar');
   if (!S.selecting) { bar.hidden = true; return; }
-  const items = S.lib.items.filter((i) => S.selected.has(i.key));
-  const size = items.reduce((s, i) => s + i.size, 0), est = items.reduce((s, i) => s + i.estSize, 0);
-  const secs = items.reduce((s, i) => s + i.estSeconds, 0);
+  const force = forceMode();
+  const items = S.lib.items.filter((i) => S.selected.has(i.key) && selectable(i));
+  const size = items.reduce((s, i) => s + (force ? i.forceSize : i.size), 0);
+  const est = items.reduce((s, i) => s + (force ? i.forceEst : i.estSize), 0);
+  const secs = force ? 0 : items.reduce((s, i) => s + i.estSeconds, 0);
+  const blocked = force && !S.lib.vmaf;
   bar.hidden = false;
   bar.innerHTML = `
-    <div class="info">${items.length ? `${t('sel.count', { n: items.length })} · <span class="num">${bytes(size)} → ~${bytes(est)}</span>
-      · <span class="good num">−${bytes(size - est)}</span> · <span class="num">~${dur(secs)}</span>` : t('sel.hint')}</div>
+    <div class="info">${blocked ? t('force.noVmaf') : items.length ? `${t('sel.count', { n: items.length })} · <span class="num">${bytes(size)} → ~${bytes(est)}</span>
+      · <span class="good num">−${bytes(size - est)}</span>${force ? '' : ` · <span class="num">~${dur(secs)}</span>`}` : t('sel.hint')}</div>
     <button class="btn sm ghost" id="sel-all">${t('sel.allVisible')}</button>
     <button class="btn sm ghost" id="sel-none">${t('common.cancel')}</button>
-    <button class="btn grad" id="sel-go" ${items.length ? '' : 'disabled'}>${I.shrink}${t('common.shrink')}</button>`;
+    <button class="btn grad" id="sel-go" ${items.length && !blocked ? '' : 'disabled'}>${I.shrink}${force ? t('force.title') : t('common.shrink')}</button>`;
   $('#sel-all').onclick = () => {
-    filtered().filter((i) => i.convertible > 0).forEach((i) => S.selected.add(i.key));
+    filtered().filter(selectable).forEach((i) => S.selected.add(i.key));
     $$('#grid .tile').forEach((el) => el.classList.toggle('selected', S.selected.has(el.dataset.key))); updateSelectionBar();
   };
   $('#sel-none').onclick = () => $('#select-btn').click();
   $('#sel-go').onclick = async () => {
+    if (force && !confirm(t('force.confirmN', { n: items.length, size: bytes(size), est: bytes(est), vmaf: S.lib.forceVmaf }))) return;
     try {
-      const r = await post('/api/jobs', { items: items.map((i) => ({ kind: i.kind, id: i.id })), preset: S.preset });
+      const r = await post('/api/jobs', { items: items.map((i) => ({ kind: i.kind, id: i.id })), preset: S.preset, force });
       toast(t('toast.added', { n: r.added }), 'good');
       if (r.readOnly) toast(t('toast.readOnly', { n: r.readOnly }), 'bad');
       $('#select-btn').click();

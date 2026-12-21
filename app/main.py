@@ -205,9 +205,26 @@ def _drop_langs(f: dict) -> list[str]:
     return sorted({x for x in langs if x not in keep and x not in media.UNKNOWN_LANGS})
 
 
-def _summary(item: dict, preset: str, model: media.Model, active, saved, outcomes) -> dict:
+def _force_files(item: dict, files: list[dict], model: media.Model, ours: set, outcomes) -> tuple[int, int, int]:
+    """Shrink anyway in the library: (files, their size, estimated size after) of a movie's files that
+    qualify and weren't tried yet. The estimate is the measured one, or a rough one before measuring."""
+    if item["kind"] != "movie":
+        return 0, 0, 0
+    n = size = est = 0
+    for f in files:
+        if (f["job"] or not media.force_candidate(f) or (f["kind"], f["fileId"]) in ours
+                or media.outcome(f, "force", outcomes)):
+            continue
+        m = db.get_sample(_force_key(f))
+        n, size = n + 1, size + f["size"]
+        est += media.force_estimate(f, model, m if m and m["q"] is not None else None)["size"]
+    return n, size, est
+
+
+def _summary(item: dict, preset: str, model: media.Model, active, saved, outcomes, ours: set) -> dict:
     sample = db.get_sample(f"{item['kind']}:{item['id']}:{preset}")
     files = [_file_view(f, preset, model, sample, active, outcomes) for f in item["files"]]
+    force_n, force_size, force_est = _force_files(item, files, model, ours, outcomes)
     size = sum(f["size"] for f in files)
     conv = [f for f in files if f["convertible"]]
     codecs: Counter = Counter()
@@ -234,6 +251,7 @@ def _summary(item: dict, preset: str, model: media.Model, active, saved, outcome
         "noGain": sum(1 for f in files if f["outcome"] and f["outcome"]["result"] == "no_gain"),
         "damaged": sum(1 for f in files if f["outcome"] and f["outcome"]["result"] == "damaged"),
         "sampled": bool(sample),
+        "force": force_n, "forceSize": force_size, "forceEst": force_est,
         "_files": files,
     }
 
@@ -246,9 +264,10 @@ async def _library_items(preset: str) -> tuple[list[dict], media.Model]:
     if not arr.LIB.refreshed:
         await arr.LIB.refresh()
     model, active, saved, outcomes = await _model(), _active_jobs(), _saved_by_item(), db.outcomes()
+    ours = db.reencoded()
     items = []
     for it in [*arr.LIB.movies.values(), *arr.LIB.series.values()]:
-        s = _summary(it, preset, model, active, saved, outcomes)
+        s = _summary(it, preset, model, active, saved, outcomes, ours)
         s.pop("_files")
         items.append(s)
     return items, model
@@ -260,7 +279,7 @@ async def library(preset: str | None = None):
     items, model = await _library_items(preset)
     roots = [{**r, "writable": writable(arr.to_local(r["path"]))} for app_ in arr.APPS for r in arr.LIB.roots.get(app_, [])]
     return {"items": items, "preset": preset, "refreshed": arr.LIB.refreshed, "error": arr.LIB.error,
-            "learned": model.count, "roots": roots,
+            "learned": model.count, "roots": roots, "vmaf": bool(await media.vmaf_ffmpeg()), "forceVmaf": db.get_settings()["force_vmaf"],
             "configured": any(arr.configured(a) for a in arr.APPS)}
 
 
@@ -270,10 +289,9 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
     it = arr.LIB.item(kind, item_id)
     if not it:
         raise HTTPException(404, "not found")
-    model, outcomes = await _model(), db.outcomes()
-    s = _summary(it, preset, model, _active_jobs(), _saved_by_item(), outcomes)
+    model, outcomes, ours = await _model(), db.outcomes(), db.reencoded()
+    s = _summary(it, preset, model, _active_jobs(), _saved_by_item(), outcomes, ours)
     s["files"] = s.pop("_files")
-    ours = db.reencoded()
     for f in s["files"]:
         f["force"] = _force_view(f, model, ours, outcomes)
     s["vmaf"] = bool(await media.vmaf_ffmpeg())
@@ -410,7 +428,7 @@ async def enqueue(req: EnqueueReq):
             if db.active_job_for(f["kind"], f["fileId"]):
                 continue
             if req.force:
-                if not media.force_candidate(f) or (f["kind"], f["fileId"]) in ours:
+                if f["kind"] != "movie" or not media.force_candidate(f) or (f["kind"], f["fileId"]) in ours:
                     continue
             elif not media.needs_work(f):
                 continue

@@ -4,6 +4,7 @@
 
 - **Shrink anyway:** a movie whose video is already HEVC or AV1 but has a high bitrate (a remux, an untouched 4K stream) gets *Shrink anyway* in its detail panel. Instead of a preset, the quality value is measured per file with VMAF on a few fragments, so the new version reaches a target (VMAF 95 by default, Settings → Encoding); the expected size is shown before the confirm. Files with a normal bitrate and files Shrinkarr encoded itself don't get the option. When the target is out of reach or the gain is too small, the original stays. Dolby Vision is dropped (HDR10 stays); profile 5 is skipped. Needs an ffmpeg with libvmaf next to jellyfin-ffmpeg: `SHRINKARR_VMAF=1` with the install script installs one (see the README). (#18)
 - After an attempt that missed the VMAF target or gave too little gain, *Measure again* tries once more, for example after lowering the target. (#18)
+- **Shrink anyway for several movies:** the library filter *Shrink anyway* lists the movies that qualify, with the expected gain on the tiles. Select them and queue them at once; every job measures its own quality value before encoding and keeps the original when the target or the minimum savings can't be met. (#18)
 
 ## 1.0.7
 

@@ -116,6 +116,7 @@ A movie whose video is already efficient is normally left alone. Some of those s
 
 - The detail panel offers **Shrink anyway** only for a file whose video bitrate per pixel is well above normal (`FORCE_MIN_BPP` in `app/media.py`: 0.10 bits per pixel per frame at 2160p, 0.15 at 1080p), and never for a file whose video Shrinkarr encoded itself (its job history, and the `SHRINKARR` tag in the file).
 - **Measure quality** encodes three 10-second fragments and measures each against the original with VMAF. It starts at the High value and goes coarser while every fragment reaches the target (Settings → Encoding, VMAF 95 by default), or finer, at most three steps, until one does. The panel then shows the quality value and the expected size; the confirm repeats it.
+- **Several movies at once:** the library filter *Shrink anyway* shows the movies that qualify and weren't tried yet, sorted by the expected gain. Select them and queue them in one go; each job measures its own quality value first, so a movie that can't reach the target or doesn't gain enough is simply kept. Until a movie is measured, its size after is a rough guess (30% of the video).
 - The job measures again before encoding. When the target can't be reached, or the expected gain is below the minimum savings, the original stays and the panel says why. After the encode the usual checks apply. The `SHRINKARR` tag gets the VMAF (`hevc_qsv q17 vmaf 95.6`).
 - Dolby Vision is dropped, HDR10 stays. Profile 5 (no HDR10/SDR base layer) is skipped, because its colours would be wrong.
 
