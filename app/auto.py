@@ -6,6 +6,7 @@ import smtplib
 import socket
 import ssl
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
@@ -173,27 +174,35 @@ async def catch_up():
 # --- kept originals ------------------------------------------------------------------
 
 def clean_kept(everything: bool = False, job_id: int | None = None) -> int:
-    """Deletes kept originals whose time is up (or all of them, or one), and folders that become empty."""
-    from .worker import KEEP_DIR
+    """Deletes kept originals whose time is up (or all of them, or one), and folders that become empty.
+    One that can't be deleted now (storage offline, no permission) stays on the list for the next time."""
+    from .worker import KEEP_DIR, storage_ok
     if job_id is not None:
         jobs = db.q("SELECT id, kept_path FROM jobs WHERE kept_path IS NOT NULL AND id = ?", (job_id,))
     else:
         until = float("inf") if everything else time.time()
         jobs = db.q("SELECT id, kept_path FROM jobs WHERE kept_path IS NOT NULL AND kept_until < ?", (until,))
+    removed = 0
     for j in jobs:
         p = Path(j["kept_path"])
+        if not storage_ok(str(p)):
+            log.warning("The storage of %s is not available; the kept original stays on the list", p)
+            continue
         try:
             p.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("Could not remove the kept original %s: %s", p, e)
+            continue
+        db.update_job(j["id"], kept_path=None)
+        removed += 1
+        with suppress(OSError):
             d = p.parent
             while d.name != KEEP_DIR and d != d.parent and not any(d.iterdir()):
                 d.rmdir()
                 d = d.parent
             if d.name == KEEP_DIR and not any(d.iterdir()):
                 d.rmdir()
-        except OSError:
-            log.warning("Could not remove the kept original %s", p)
-        db.update_job(j["id"], kept_path=None)
-    return len(jobs)
+    return removed
 
 
 # --- notifications -----------------------------------------------------------------

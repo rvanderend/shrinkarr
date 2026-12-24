@@ -742,6 +742,7 @@ function drawQueue() {
       ${J.paused ? `<div class="banner warn">${icon('pause', 18)} ${t('queue.paused')}</div>` : ''}
       ${!J.paused && J.state === 'waiting_auto' ? `<div class="banner info">${icon('clock', 18)} ${t('queue.onlyAuto', { window: esc(J.autoWindow) })}
         <a class="btn sm" href="#/settings">${t('nav.settings')}</a></div>` : ''}
+      ${!J.paused && J.state === 'waiting_storage' ? `<div class="banner warn">${icon('clock', 18)} ${t('queue.storage')}</div>` : ''}
       ${!J.paused && J.state === 'waiting' ? `<div class="banner info">${icon('clock', 18)} ${t('queue.waiting', { window: esc(J.window) })}
         <button class="btn sm primary" id="start-now" title="${esc(t('queue.startNowHelp'))}">${I.play} ${t('queue.startNow')}</button>
         <a class="btn sm" href="#/settings">${t('nav.settings')}</a></div>` : ''}
@@ -835,7 +836,7 @@ function drawHistory() {
         <div class="r">${j.status === 'done' ? `<span class="num">${bytes(j.size_before)} → <b>${bytes(j.size_after)}</b></span><br><span class="good num">−${bytes(j.size_before - j.size_after)}</span>` : ''}
           <div class="btns" style="margin-top:4px">
             ${!['done', 'redownload'].includes(j.status) ? `<button class="btn sm ghost" data-retry="${j.id}" title="${t('hist.retry')}" aria-label="${t('hist.retry')}">${I.retry}</button>` : ''}
-            <button class="btn sm ghost" data-del="${j.id}" title="${t('hist.remove')}" aria-label="${t('hist.remove')}">${I.trash}</button></div></div>
+            <button class="btn sm ghost" data-del="${j.id}" ${j.kept_path ? `data-kept="${esc(when(j.kept_until))}"` : ''} title="${t('hist.remove')}" aria-label="${t('hist.remove')}">${I.trash}</button></div></div>
         ${j.status === 'failed' && j.stage !== 'damaged' ? `<details data-log="${j.id}"><summary class="s" style="cursor:pointer">${t('hist.log')}</summary><pre class="log">${t('common.loading')}</pre></details>` : ''}
       </div>`).join('')}</div>` : `<div class="empty">${I.inbox}<p>${t('hist.empty')}</p></div>`}`;
   root.onclick = async (e) => {
@@ -843,7 +844,10 @@ function drawHistory() {
     try {
       if (b.id === 'clear-btn') await post('/api/jobs/clear');
       else if (b.dataset.retry) { await post(`/api/jobs/${b.dataset.retry}/retry`); toast(t('hist.requeued'), 'good'); }
-      else if (b.dataset.del) await api('/api/jobs/' + b.dataset.del, { method: 'DELETE' });
+      else if (b.dataset.del) {
+        if (b.dataset.kept && !confirm(t('hist.removeKept', { date: b.dataset.kept }))) return;
+        await api('/api/jobs/' + b.dataset.del, { method: 'DELETE' });
+      }
       else if (b.dataset.undo) {
         if (!confirm(t('hist.undoConfirm'))) return;
         await post(`/api/jobs/${b.dataset.undo}/undo`); toast(t('hist.undone'), 'good');

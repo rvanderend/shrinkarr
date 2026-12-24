@@ -58,6 +58,7 @@
           "paused": "Paused",
           "waiting": "Waiting for the time window",
           "waiting_auto": "Waiting for the automatic window",
+          "waiting_storage": "Waiting for the media storage",
           "idle": "Idle",
           "setup": "Not set up"
         }

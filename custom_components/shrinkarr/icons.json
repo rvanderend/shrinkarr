@@ -26,6 +26,7 @@
           "idle": "mdi:check-circle-outline",
           "waiting": "mdi:clock-outline",
           "waiting_auto": "mdi:clock-outline",
+          "waiting_storage": "mdi:harddisk-remove",
           "setup": "mdi:cog-outline"
         }
       },

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from . import arr, auth, auto, config, db, encoders, gpu, media, rename
 from .i18n import tr
-from .worker import WORKER, in_window, writable
+from .worker import WORKER, in_window, storage_ok, writable
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -305,7 +305,7 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
     s.update(overview=it.get("overview"), genres=it.get("genres"), network=it.get("network", ""),
              fanart=it["images"].get("fanart"), preset=preset)
     s["history"] = db.q("SELECT id, subtitle, status, message, size_before, size_after, finished FROM jobs "
-                        "WHERE kind=? AND arr_id=? AND status IN ('done','failed','skipped') "
+                        "WHERE kind=? AND arr_id=? AND status IN ('done','failed','skipped') AND NOT hidden "
                         "ORDER BY finished DESC LIMIT 50",
                         ("movie" if kind == "movie" else "episode", item_id))
     return s
@@ -498,7 +498,7 @@ async def jobs():
     queue = db.q(f"SELECT {JOB_COLS} FROM jobs WHERE status IN ('running','queued') "
                  "ORDER BY status='running' DESC, position")
     # Failed jobs first: they need attention (retry, redownload or remove).
-    recent = db.q(f"SELECT {JOB_COLS} FROM jobs WHERE status NOT IN ('running','queued') "
+    recent = db.q(f"SELECT {JOB_COLS} FROM jobs WHERE status NOT IN ('running','queued') AND NOT hidden "
                   "ORDER BY status='failed' DESC, finished DESC LIMIT 200")
     tot = db.one("SELECT COUNT(*) AS n, COALESCE(SUM(size_before - size_after), 0) AS saved, "
                  "COALESCE(SUM(size_before), 0) AS before FROM jobs WHERE status='done'")
@@ -528,13 +528,18 @@ async def job_detail(job_id: int):
 
 @app.delete("/api/jobs/{job_id}")
 async def job_cancel(job_id: int):
-    j = db.one("SELECT status FROM jobs WHERE id=?", (job_id,))
+    j = db.one("SELECT status, stage, kept_path FROM jobs WHERE id=?", (job_id,))
     if not j:
         raise HTTPException(404)
     if j["status"] == "running":
         WORKER.cancel(job_id)
+    elif j["status"] == "queued" and j["stage"] == "update":
+        raise HTTPException(409, "already replaced")  # cut off by a restart; the worker finishes it
     elif j["status"] == "queued":
         db.update_job(job_id, status="cancelled", stage="cancelled", finished=time.time())
+    elif j["status"] == "done" or j["kept_path"]:
+        # The totals, the kept original and "encoded by Shrinkarr itself" depend on it: only off the list.
+        db.update_job(job_id, hidden=1)
     else:
         db.exec("DELETE FROM jobs WHERE id=?", (job_id,))
     return {"ok": True}
@@ -563,8 +568,13 @@ async def job_undo(job_id: int):
         raise HTTPException(400, "cannot undo")
     kept, orig, new = Path(j["kept_path"]), Path(j["orig_path"]), Path(j["path"])
     if not kept.exists():
+        if not storage_ok(str(kept)):
+            raise HTTPException(503, tr("kept_offline"))
         db.update_job(job_id, kept_path=None)
         raise HTTPException(410, tr("kept_gone"))
+    # Sonarr/Radarr may have put a better version in its place since.
+    if (new.exists() and j["size_after"] and new.stat().st_size != j["size_after"]) or (orig != new and orig.exists()):
+        raise HTTPException(409, tr("undo_newer", path=kept))
     app_name = "radarr" if j["kind"] == "movie" else "sonarr"
     state = None
     if orig != new and arr.configured(app_name):
@@ -689,8 +699,11 @@ async def kept_purge():
 @app.delete("/api/kept/{job_id}")
 async def kept_delete(job_id: int):
     """Deletes one kept original now; that conversion can no longer be undone."""
-    if not await asyncio.to_thread(auto.clean_kept, False, job_id):
+    from .i18n import tr
+    if not db.one("SELECT id FROM jobs WHERE id=? AND kept_path IS NOT NULL", (job_id,)):
         raise HTTPException(404)
+    if not await asyncio.to_thread(auto.clean_kept, False, job_id):
+        raise HTTPException(409, tr("kept_failed"))
     return {"ok": True}
 
 
@@ -704,7 +717,7 @@ async def job_top(job_id: int):
 
 @app.post("/api/jobs/clear")
 async def jobs_clear():
-    db.exec("DELETE FROM jobs WHERE status IN ('cancelled','skipped','failed')")
+    db.exec("DELETE FROM jobs WHERE status IN ('cancelled','skipped','failed') AND kept_path IS NULL")
     return {"ok": True}
 
 

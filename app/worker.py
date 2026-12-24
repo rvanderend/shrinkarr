@@ -71,6 +71,40 @@ def keep_location(kind: str, src: str) -> Path:
     return Path(src).parent / KEEP_DIR / Path(src).name
 
 
+def _has_entries(folder: str | Path) -> bool:
+    try:
+        with os.scandir(folder) as it:
+            return any(it)
+    except OSError:
+        return False
+
+
+def storage_ok(path: str) -> bool:
+    """Is the media storage of this path there? An unmounted share leaves an empty mount point behind, or
+    nothing at all: then a file that can't be found is not gone, only out of reach."""
+    roots = {arr.to_local(r["path"]).rstrip("/") for rs in arr.LIB.roots.values() for r in rs}
+    for base in sorted(roots, key=len, reverse=True):
+        if base and path.startswith(base + "/"):
+            return _has_entries(base)
+    # Root folders not loaded (Sonarr/Radarr offline): look at the closest folder that exists.
+    parent = folder = Path(path).parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return folder == parent or _has_entries(folder)
+
+
+def first_reachable(jobs: list[dict]) -> dict | None:
+    """The first job whose storage is there (one look per folder: there can be hundreds of jobs)."""
+    seen: dict[Path, bool] = {}
+    for j in jobs:
+        folder = Path(j["path"]).parent
+        if folder not in seen:
+            seen[folder] = storage_ok(j["path"])
+        if seen[folder]:
+            return j
+    return None
+
+
 def writable(folder: str | Path) -> bool:
     """Can Shrinkarr create files here? False on a read-only mount or without permission."""
     return os.access(folder, os.W_OK | os.X_OK)
@@ -125,7 +159,7 @@ class Worker:
         self.current: int | None = None
         self.proc: dict = {}
         self.cancel_requested = False
-        self.state = "idle"  # idle | running | paused | waiting | waiting_auto | setup
+        self.state = "idle"  # idle | running | paused | waiting | waiting_auto | waiting_storage | setup
 
     async def run(self):
         config.WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -136,17 +170,29 @@ class Worker:
             try:
                 s = db.get_settings()
                 queued = db.q("SELECT * FROM jobs WHERE status='queued' ORDER BY position")
-                job = next((j for j in queued if eligible(j, s)), None)
+                # Already replaced when the service stopped: finish those first, whatever the time or the pause.
+                replaced = [j for j in queued if j["stage"] == "update"]
+                if replaced and (job := await asyncio.to_thread(first_reachable, replaced)):
+                    self.state = "running"
+                    await self.process(job)
+                    continue
+                ready = [j for j in queued if j["stage"] != "update" and eligible(j, s)]
                 if not s["setup_done"]:
                     self.state = "setup"
                 elif s["paused"]:
                     self.state = "paused"
                 elif queued and not in_window(s) and not db.get_state("window_bypass"):
                     self.state = "waiting"
-                elif job:
-                    self.state = "running"
-                    await self.process(job)
-                    continue
+                elif ready:
+                    if job := await asyncio.to_thread(first_reachable, ready):
+                        self.state = "running"
+                        await self.process(job)
+                        continue
+                    if self.state != "waiting_storage":
+                        log.warning("The media storage is not available; the queue waits for it")
+                    self.state = "waiting_storage"
+                elif replaced:
+                    self.state = "waiting_storage"
                 elif queued:
                     self.state = "waiting_auto"  # only automatic jobs, outside their window
                 else:
@@ -184,6 +230,8 @@ class Worker:
         self.current, self.cancel_requested, self.proc = jid, False, {}
         out = config.WORK_DIR / f"job-{jid}.mkv"
         cc = config.WORK_DIR / f"job-{jid}.cc.srt"
+        if job.get("stage") == "update":
+            return await self._resume(job)
         db.update_job(jid, status="running", stage="analyze", started=time.time(), progress=0,
                       message="", log="", finished=None, size_after=None)
         try:
@@ -218,6 +266,38 @@ class Worker:
             self.current = None
             self.proc = {}
 
+    async def _resume(self, job: dict):
+        """Finishes a job that was cut off after its file was replaced: only Sonarr/Radarr and Plex are left."""
+        jid, final = job["id"], Path(job["path"])
+        log.info("Job %s was cut off after replacing %s; finishing it", jid, final)
+        db.update_job(jid, status="running", stage="update")
+        result = {}
+        try:
+            state = None
+            if job.get("orig_path") and job["orig_path"] != str(final) \
+                    and arr.configured("radarr" if job["kind"] == "movie" else "sonarr"):
+                state = await arr.file_state(job["kind"], job["arr_id"], job["file_id"])
+            result = await self._update_apps(job, state, final, job["message"])
+        except Exception:  # noqa: BLE001
+            log.exception("Finishing job %s failed", jid)
+        finally:
+            self.current = None
+        db.update_job(jid, status="done", stage="done", progress=1, finished=time.time(), eta=0, **result)
+
+    async def _update_apps(self, job: dict, state: dict | None, final: Path, msg: str) -> dict:
+        """Tells Sonarr/Radarr and Plex about the new file; returns the job fields this changes."""
+        extra = {}
+        new_id, notes = await update_arr(job["kind"], job["arr_id"], state, final)
+        if new_id:
+            extra["file_id"] = new_id
+        try:
+            if arr.plex_configured() and not await arr.plex_refresh(str(final)):
+                notes.append(tr("plex_nomatch", path=str(Path(arr.to_plex(str(final))).parent)))
+        except Exception as e:  # noqa: BLE001
+            notes.append(tr("plex_failed", err=e))
+        asyncio.create_task(self._refresh_later(job["kind"], job["arr_id"]))
+        return {"message": msg + ("; " + "; ".join(notes) if notes else ""), **extra}
+
     def _check_cancel(self):
         if self.cancel_requested:
             raise Cancelled()
@@ -235,6 +315,8 @@ class Worker:
             if not info:
                 raise Skip(tr("gone"))
             src = arr.to_local(info["path"])
+            if not os.path.exists(src):
+                raise Skip(tr("not_on_disk", path=src))
             db.update_job(jid, path=src)
         # Check this before hours of GPU time: replacing would fail anyway.
         if not writable(Path(src).parent):
@@ -292,19 +374,6 @@ class Worker:
             note = f"vmaf {pick['vmaf']:.1f}"
             db.update_job(jid, est_size=est)
 
-        # 2. Keep closed captions in the video stream as SRT
-        cc_path = None
-        if vi["closed_captions"] and not audio_only:  # a copied video stream keeps its captions
-            db.update_job(jid, stage="cc")
-            if not await media.extract_cc(src, str(cc), config.WORK_DIR):
-                raise Skip(tr("cc_failed"))
-            cc_path = str(cc)
-            self._check_cancel()
-
-        # 3. Convert
-        db.update_job(jid, stage="encode", progress=0)
-        hw = encoders.can_hw_decode(enc, vi) and not audio_only
-        started = time.monotonic()
         last_write = [0.0]
 
         async def on_progress(pr):
@@ -321,22 +390,48 @@ class Worker:
             eta = (dur - sec) / speed if speed > 0 else None
             db.update_job(jid, progress=frac, fps=fps, speed=speed, eta=eta, cur_size=size)
 
-        try:
-            res = await media.run_ffmpeg(media.build_cmd(p, src, str(out), enc, q, hw, cc_srt=cc_path,
-                                                         dts=dts, audio_only=audio_only, rules=rules, note=note),
-                                         on_progress, self.proc)
-        except media.FFmpegError as e:
+        # 2. Keep closed captions in the video stream as SRT
+        cc_path, cc_empty = None, False
+        if not audio_only and await media.has_captions(src, p):  # a copied video stream keeps its captions
+            db.update_job(jid, stage="cc", progress=0)
+            try:
+                found = await media.extract_cc(src, str(cc), config.WORK_DIR, on_progress, self.proc)
+            except media.FFmpegError as e:
+                self._check_cancel()
+                log.warning("Extracting closed captions from %s failed: %s", src, e)
+                raise Skip(tr("cc_failed")) from e
             self._check_cancel()
-            if not hw:
-                raise
-            log.warning("Hardware decoding failed (%s); trying again with software decoding", e)
+            cc_path, cc_empty = (str(cc), False) if found else (None, True)
+
+        # 3. Convert, and check that the whole picture came through
+        db.update_job(jid, stage="encode", progress=0, cur_size=0, eta=None)
+        hw = encoders.can_hw_decode(enc, vi) and not audio_only
+        started = time.monotonic()
+        while True:
+            try:
+                res = await media.run_ffmpeg(media.build_cmd(p, src, str(out), enc, q, hw, cc_srt=cc_path,
+                                                             dts=dts, audio_only=audio_only, rules=rules, note=note),
+                                             on_progress, self.proc)
+                self._check_cancel()
+                enc_seconds = time.monotonic() - started
+                if audio_only:
+                    break
+                db.update_job(jid, stage="verify", eta=None)
+                short = await media.missing_frames(src, p, media.parse_progress(res)[4], self.proc)
+                self._check_cancel()
+                if not short:
+                    break
+                problem = tr("frames", got=short[0], want=short[1])
+                if not hw:
+                    raise Damaged(problem)
+            except media.FFmpegError as e:
+                self._check_cancel()
+                if not hw:
+                    raise
+                problem = e
+            log.warning("Hardware decoding failed (%s); trying again with software decoding", problem)
             db.update_job(jid, stage="encode_sw", progress=0)
             hw = False
-            res = await media.run_ffmpeg(media.build_cmd(p, src, str(out), enc, q, False, cc_srt=cc_path,
-                                                         dts=dts, audio_only=audio_only, rules=rules, note=note),
-                                         on_progress, self.proc)
-        self._check_cancel()
-        enc_seconds = time.monotonic() - started
 
         # 4. Verify
         db.update_job(jid, stage="verify", eta=None)
@@ -444,29 +539,19 @@ class Worker:
         renamed = naming.rename_sidecars(Path(src), final) if final.stem != Path(src).stem else []
 
         # 7. Update Sonarr/Radarr and Plex
-        db.update_job(jid, stage="update", path=str(final), size_after=new_size)
-        extra = {}
-        new_id, notes = await update_arr(job["kind"], job["arr_id"], state, final)
-        if new_id:
-            extra["file_id"] = new_id
-        try:
-            if arr.plex_configured() and not await arr.plex_refresh(str(final)):
-                notes.append(tr("plex_nomatch", path=str(Path(arr.to_plex(str(final))).parent)))
-        except Exception as e:  # noqa: BLE001
-            notes.append(tr("plex_failed", err=e))
-        asyncio.create_task(self._refresh_later(job["kind"], job["arr_id"]))
         msg = tr("smaller", pct=saved_pct) + (tr("plus_vmaf", vmaf=pick["vmaf"], q=q) if force else "") + \
-            (tr("plus_cc") if cc_path else "") + \
+            (tr("plus_cc") if cc_path else tr("cc_empty") if cc_empty else "") + \
             (tr("plus_eac3", n=len(plan["convert"])) if plan["convert"] else "") + \
             (tr("plus_dropped", n=len(plan["dropped"]), list=", ".join(
                 media.track_label(s) for s in plan["dropped"])) if plan["dropped"] else "") + \
-            (tr("plus_renamed", name=final.name) if final.stem != Path(src).stem else "") + \
-            ("; " + "; ".join(notes) if notes else "")
-        if kept:
-            extra.update(kept_path=str(kept), kept_until=time.time() + keep_days * 86400, orig_path=src)
-        if renamed:
-            extra["renamed"] = json.dumps(renamed)
-        return {"size_after": new_size, "message": msg, "path": str(final), "video": int(not audio_only), **extra}
+            (tr("plus_renamed", name=final.name) if final.stem != Path(src).stem else "")
+        # Stored before Sonarr/Radarr get to work, which can take minutes: after a restart in between, the kept
+        # original would otherwise be forgotten. See _resume.
+        db.update_job(jid, stage="update", path=str(final), size_after=new_size, message=msg, orig_path=src,
+                      video=int(not audio_only), renamed=json.dumps(renamed) if renamed else None,
+                      kept_path=str(kept) if kept else None,
+                      kept_until=time.time() + keep_days * 86400 if kept else None)
+        return await self._update_apps(job, state, final, msg)
 
     async def _wait_for_viewers(self, jid: int, src: str):
         start = time.monotonic()

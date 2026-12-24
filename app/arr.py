@@ -480,11 +480,26 @@ async def plex_playing() -> set[str] | None:
         return None
     paths = set()
     for m in r.json()["MediaContainer"].get("Metadata", []):
-        for me in m.get("Media", []):
-            for part in me.get("Part", []):
-                if part.get("file"):
-                    paths.add(from_plex(part["file"]))
+        files = _plex_files(m)
+        key = str(m.get("ratingKey") or "")
+        if not files and key.isdigit():
+            # While Plex transcodes, the session has no file name: ask for the files of the title itself.
+            try:
+                r = await plex_client().get(f"{s['plex_url']}/library/metadata/{key}",
+                                            headers={"X-Plex-Token": s["plex_token"], "Accept": "application/json"})
+                r.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                log.warning("Plex plays item %s, but its file is unknown: %s", key, e)
+                continue
+            except httpx.HTTPError:
+                return None
+            files = [f for x in r.json()["MediaContainer"].get("Metadata", []) for f in _plex_files(x)]
+        paths.update(from_plex(f) for f in files)
     return paths
+
+
+def _plex_files(item: dict) -> list[str]:
+    return [part["file"] for me in item.get("Media", []) for part in me.get("Part", []) if part.get("file")]
 
 
 async def imports_since(app: str, since: str) -> list[dict]:

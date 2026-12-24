@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A picture that stops halfway is noticed:** ffmpeg goes on after decoding errors and still reports success, and only the duration was checked, which is right as long as the sound is complete. So a damaged file could be replaced by one with most of its picture missing. Now the number of frames is checked too. When some are missing after hardware decoding, the conversion is tried again with software decoding; if they are still missing, the job fails as *damaged* and the original stays.
+- **Closed captions are really kept:** they were never recognised, so the step that saves them as an SRT track never ran and they disappeared with the old video stream. Captions without any text no longer stand in the way of a conversion, and *Cancel* and the check for a hanging ffmpeg now work during this step too.
+- **Subtitles no longer switch themselves on:** when none of several subtitle (or audio) tracks was the default, ffmpeg made the first one the default. Every track now keeps its own flags.
+- **Being watched in Plex** now also counts while Plex transcodes: such a session doesn't name the file, so the file could be replaced during playback.
+- **Kept originals don't get lost:** removing a conversion from the history only takes it off the list (it asks first when the original is still kept, and the total saved stays right); a kept original that can't be deleted because the storage is offline stays on the list; and a restart just after a file was replaced finishes that job instead of forgetting the original.
+- **The queue waits for the storage:** with the media share offline, every job was skipped within seconds as *read-only*, and automatic ones were left alone for a week. Now the queue shows that the storage is not available and goes on when it is back.
+- **Undo** no longer replaces a newer version that Sonarr or Radarr downloaded in the meantime.
+
 ## 1.0.10
 
 - **Measuring for Shrink anyway runs in the background:** at 4K it can take ten minutes, longer than a phone or a reverse proxy keeps a request open, so the panel showed *Load failed* while the server went on measuring. Now *Measure quality* starts the measurement and the panel says it is running; it can be closed, and the result shows up in it (and on the tile) when it is done. (#18)

@@ -58,6 +58,7 @@
           "paused": "Gepauzeerd",
           "waiting": "Wacht op het tijdvenster",
           "waiting_auto": "Wacht op het venster voor automatisch",
+          "waiting_storage": "Wacht op de media-opslag",
           "idle": "Niets te doen",
           "setup": "Niet ingesteld"
         }

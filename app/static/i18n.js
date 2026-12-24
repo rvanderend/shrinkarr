@@ -74,6 +74,7 @@ export const DICT = {
 
     'queue.auto': 'Auto', 'queue.force': 'VMAF {vmaf}', 'queue.notBefore': 'not before {time}', 'queue.inWindow': 'starts in the night window',
     'queue.resume': 'Resume', 'queue.pause': 'Pause', 'queue.paused': 'The queue is paused. A running conversion is finished first.',
+    'queue.storage': 'The media storage is not available. The queue goes on by itself when it is back.',
     'queue.onlyAuto': 'Only automatic jobs are waiting. They start between {window}.',
     'queue.waiting': 'Waiting for the time window ({window}).',
     'queue.startNow': 'Start now', 'queue.startNowHelp': 'Ignore the time window this once, until the queue is empty',
@@ -90,6 +91,8 @@ export const DICT = {
     'hist.converted': 'Converted', 'hist.files': 'files', 'hist.failed': 'Failed', 'hist.failedCount': '{n} failed', 'hist.kept': 'original was kept',
     'hist.retry': 'Try again', 'hist.remove': 'Remove from the list', 'hist.log': 'ffmpeg log', 'hist.empty': 'Nothing converted yet.',
     'hist.requeued': 'Back in the queue', 'hist.noLog': '(no log)',
+    'hist.removeKept': 'The original is kept until {date} and then deleted. Off the list, this conversion can no longer be undone here. Remove it from the list?',
+    'err.already replaced': 'This file was already replaced; the job is about to be finished.',
     'hist.keptUntil': 'Original kept until {date}', 'hist.undo': 'Undo',
     'hist.undoConfirm': 'Put the original back and remove the converted file?', 'hist.undone': 'The original is back',
     'hist.redownload': 'Delete and search again', 'hist.redownloadConfirm': 'Delete this file in {app} and search for it again? Its release goes on the blocklist, so {app} picks a different one. The damaged file is gone for good.',
@@ -294,6 +297,7 @@ export const DICT = {
 
     'queue.auto': 'Auto', 'queue.force': 'VMAF {vmaf}', 'queue.notBefore': 'niet vóór {time}', 'queue.inWindow': 'start in het nachtvenster',
     'queue.resume': 'Hervatten', 'queue.pause': 'Pauzeren', 'queue.paused': 'De wachtrij is gepauzeerd. Een lopende omzetting maakt hij nog af.',
+    'queue.storage': 'De media-opslag is niet bereikbaar. De wachtrij gaat vanzelf verder als die terug is.',
     'queue.onlyAuto': 'Er staan alleen automatische taken klaar. Die starten tussen {window}.',
     'queue.waiting': 'Wacht op het tijdvenster ({window}).',
     'queue.startNow': 'Nu starten', 'queue.startNowHelp': 'Het tijdvenster deze ene keer negeren, tot de wachtrij leeg is',
@@ -310,6 +314,8 @@ export const DICT = {
     'hist.converted': 'Omgezet', 'hist.files': 'bestanden', 'hist.failed': 'Mislukt', 'hist.failedCount': '{n} mislukt', 'hist.kept': 'origineel bleef staan',
     'hist.retry': 'Opnieuw proberen', 'hist.remove': 'Uit de lijst halen', 'hist.log': 'ffmpeg-log', 'hist.empty': 'Nog niets omgezet.',
     'hist.requeued': 'Opnieuw in de wachtrij', 'hist.noLog': '(geen log)',
+    'hist.removeKept': 'Het origineel wordt bewaard tot {date} en daarna verwijderd. Buiten de lijst kun je deze omzetting hier niet meer ongedaan maken. Uit de lijst halen?',
+    'err.already replaced': 'Dit bestand is al vervangen; de taak wordt zo afgerond.',
     'hist.keptUntil': 'Origineel bewaard tot {date}', 'hist.undo': 'Ongedaan maken',
     'hist.undoConfirm': 'Het origineel terugzetten en het omgezette bestand verwijderen?', 'hist.undone': 'Het origineel staat terug',
     'hist.redownload': 'Verwijderen en opnieuw zoeken', 'hist.redownloadConfirm': 'Dit bestand in {app} verwijderen en opnieuw laten zoeken? De release gaat op de blocklist, zodat {app} een andere kiest. Het beschadigde bestand is dan definitief weg.',

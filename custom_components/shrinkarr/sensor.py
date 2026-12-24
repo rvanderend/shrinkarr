@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .coordinator import ShrinkarrConfigEntry
 from .entity import ShrinkarrEntity
 
-STATES = ["running", "paused", "waiting", "waiting_auto", "idle", "setup"]
+STATES = ["running", "paused", "waiting", "waiting_auto", "waiting_storage", "idle", "setup"]
 
 
 def _ts(value) -> datetime | None:

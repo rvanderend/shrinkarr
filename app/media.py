@@ -231,6 +231,68 @@ async def probe(path: str) -> dict:
     return json.loads(out)
 
 
+CC_POINTS = (0.02, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9)
+
+
+async def has_captions(path: str, p: dict) -> bool:
+    """Whether the video stream carries closed captions. Only decoded frames tell: the `closed_captions` field
+    of a plain ffprobe is always 0. Looks at a second of video at a few points spread over the file."""
+    dur, v = duration_of(p), streams(p, "video")[0]
+    points = ",".join(f"{dur * x:.2f}%+#24" for x in CC_POINTS) if dur else "%+#200"
+    proc = await asyncio.create_subprocess_exec(
+        config.FFPROBE, "-v", "error", "-select_streams", str(v["index"]), "-read_intervals", points,
+        "-show_entries", "frame_side_data=side_data_type", "-of", "csv", path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 120)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError("ffprobe took too long to look for closed captions") from None
+    return b"Closed Captions" in out
+
+
+async def count_packets(path: str, index: int, proc_holder: dict | None = None) -> int:
+    """Exact number of packets of a stream. Reads the whole file, but decodes nothing."""
+    proc = await asyncio.create_subprocess_exec(
+        config.FFPROBE, "-v", "error", "-select_streams", str(index), "-count_packets",
+        "-show_entries", "stream=nb_read_packets", "-of", "json", path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    if proc_holder is not None:
+        proc_holder["proc"] = proc
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed: {err.decode(errors='replace').strip()[-300:]}")
+    found = json.loads(out).get("streams") or [{}]
+    return int(found[0].get("nb_read_packets") or 0)
+
+
+async def missing_frames(path: str, p: dict, got: int, proc_holder: dict | None = None) -> tuple[int, int] | None:
+    """(frames, frames expected) when the new version lacks part of the picture, else None.
+
+    ffmpeg goes on after decoding errors and still exits with 0; with the sound complete the duration is right
+    too, while the picture stands still. The expected number comes from the tags or the frame rate; only
+    when that doesn't match, the frames of the source are counted.
+    """
+    vi = video_info(p)
+    v = vi["stream"]
+    nf = str(tag(v, "NUMBER_OF_FRAMES") or "")
+    guess = int(nf) if nf.isdigit() and int(nf) else duration_of(p) * vi["fps"]
+
+    def slack(want: float) -> float:
+        # A cut-off start or a scratch costs a few frames; that is no reason to refuse a file.
+        return max(2 * vi["fps"], want * 0.002)
+
+    if abs(got - guess) <= slack(guess):
+        return None
+    want = await count_packets(path, v["index"], proc_holder)
+    if got >= want - slack(want):
+        return None
+    if vi["interlaced"] and abs(got - want / 2) <= slack(want / 2):
+        return None  # one packet per field, so two for every frame
+    return got, want
+
+
 ZERO_BLOCK = 1 << 20
 
 
@@ -465,6 +527,14 @@ def eac3_args(i: int, s: dict) -> list[str]:
     return args
 
 
+def disposition(s: dict, default: bool = False) -> str:
+    """The flags of a stream (default, forced, comment, ...) as a value for -disposition."""
+    flags = [k for k, on in (s.get("disposition") or {}).items() if on]
+    if default and "default" not in flags:
+        flags.append("default")
+    return "+".join(flags) or "0"
+
+
 def build_cmd(p: dict, src: str, dst: str, enc: dict, quality: int, hw: bool, *, ss: float | None = None,
               t: float | None = None, video_only: bool = False, cc_srt: str | None = None,
               dts: bool = False, audio_only: bool = False, rules: dict | None = None, note: str = "") -> list[str]:
@@ -514,13 +584,18 @@ def build_cmd(p: dict, src: str, dst: str, enc: dict, quality: int, hw: bool, *,
             i = len(plan["subs"])
             lang = tag(v, "LANGUAGE") or "eng"
             cmd += [f"-c:s:{i}", "srt", f"-metadata:s:s:{i}", f"language={lang}",
-                    f"-metadata:s:s:{i}", "title=Closed captions"]
+                    f"-metadata:s:s:{i}", "title=Closed captions", f"-disposition:s:{i}", "0"]
         for i in plan["convert"]:
             cmd += eac3_args(i, plan["audio"][i])
+        # Name the flags of every track: when none is the default, ffmpeg makes the first one the default by
+        # itself, and players then show subtitles nobody asked for.
         # The default track was left out: make the first kept track the default.
-        if any(s.get("disposition", {}).get("default") for s in plan["dropped"]) and plan["audio"] \
-                and not any(s.get("disposition", {}).get("default") for s in plan["audio"]):
-            cmd += ["-disposition:a:0", "default"]
+        new_default = any(s.get("disposition", {}).get("default") for s in plan["dropped"]) \
+            and not any(s.get("disposition", {}).get("default") for s in plan["audio"])
+        for i, s in enumerate(plan["audio"]):
+            cmd += [f"-disposition:a:{i}", disposition(s, default=new_default and i == 0)]
+        for i, s in enumerate(plan["subs"]):
+            cmd += [f"-disposition:s:{i}", disposition(s)]
         if not audio_only:
             # The statistics tags of the old video stream are wrong now: drop them.
             for t_ in STAT_TAGS:
@@ -643,18 +718,20 @@ def parse_progress(pr: dict) -> tuple[float, float, float, int, int]:
     return sec, fl(pr.get("fps")), fl(pr.get("speed")), size, int(fl(pr.get("frame")))
 
 
-async def extract_cc(src: str, dst: str, workdir: Path) -> bool:
-    """Extracts closed captions (EIA-608 in the H.264 stream) as SRT. True if there is something in it."""
+async def extract_cc(src: str, dst: str, workdir: Path, on_progress=None, proc_holder: dict | None = None) -> bool:
+    """Extracts closed captions (EIA-608 in the video stream) as SRT. False if there is no text in them;
+    raises FFmpegError when it fails."""
     link = workdir / f"cc-src{Path(src).suffix}"
     try:
         link.unlink(missing_ok=True)
         link.symlink_to(src)
-        cmd = [config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
-               "-f", "lavfi", "-i", f"movie={link}[out0+subcc]", "-map", "0:s", "-c:s", "srt", dst]
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL,
-                                                    stderr=asyncio.subprocess.PIPE)
-        await proc.communicate()
-        return proc.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 64
+        # The picture goes to nowhere, but its frame count shows that ffmpeg is still moving: there can be
+        # minutes without a caption.
+        cmd = [config.FFMPEG, "-hide_banner", "-nostdin", "-y", "-nostats", "-progress", "pipe:1",
+               "-f", "lavfi", "-i", f"movie={link}[out0+subcc]", "-map", "0:s", "-c:s", "srt", dst,
+               "-map", "0:v", "-c:v", "copy", "-f", "null", "-"]
+        await run_ffmpeg(cmd, on_progress, proc_holder)
+        return os.path.exists(dst) and os.path.getsize(dst) > 0
     finally:
         link.unlink(missing_ok=True)
 

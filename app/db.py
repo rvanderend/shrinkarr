@@ -81,8 +81,9 @@ def conn() -> sqlite3.Connection:
             _conn.execute("ALTER TABLE jobs ADD COLUMN not_before REAL")
         # force: re-encode video that is already efficient, to a VMAF target. video: 1 if the video was
         # re-encoded, 0 if only the audio was converted (NULL for jobs from before this column).
+        # hidden: removed from the history list, but still needed for the totals and the kept original.
         for col in ("kept_path TEXT", "kept_until REAL", "orig_path TEXT", "renamed TEXT",
-                    "force INTEGER NOT NULL DEFAULT 0", "video INTEGER"):
+                    "force INTEGER NOT NULL DEFAULT 0", "video INTEGER", "hidden INTEGER NOT NULL DEFAULT 0"):
             if col.split()[0] not in cols:
                 _conn.execute(f"ALTER TABLE jobs ADD COLUMN {col}")
         scols = {r[1] for r in _conn.execute("PRAGMA table_info(samples)")}
@@ -93,8 +94,10 @@ def conn() -> sqlite3.Connection:
             _conn.execute("ALTER TABLE observations ADD COLUMN encoder TEXT NOT NULL DEFAULT 'qsv'")
         _migrate(_conn)
         _backfill_outcomes(_conn)
-        # Jobs that were running when the service stopped go back into the queue.
-        _conn.execute("UPDATE jobs SET status='queued', stage='', progress=0 WHERE status='running'")
+        # Jobs that were running when the service stopped go back into the queue. With stage 'update' the file
+        # was already replaced: the worker only finishes those.
+        _conn.execute("UPDATE jobs SET status='queued', progress=0, "
+                      "stage=CASE WHEN stage='update' THEN stage ELSE '' END WHERE status='running'")
     return _conn
 
 

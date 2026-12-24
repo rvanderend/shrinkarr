@@ -8,7 +8,7 @@ const STR = {
     'v.full': 'Overview', 'v.compact': 'Compact', 'v.kept': 'Kept originals', 'v.gpu': 'Graphics card',
     'f.variant': 'Card', 'f.language': 'Language', 'l.auto': 'Like Home Assistant', 'f.url': 'Link to Shrinkarr (optional)', 'f.urlHelp': 'Opened when you tap the title. Empty = the address of the integration.',
     'st.running': 'Converting', 'st.pausing': 'Pausing after this conversion', 'st.paused': 'Paused',
-    'st.waiting': 'Waiting for the time window', 'st.waiting_auto': 'Waiting for the automatic window', 'st.idle': 'All done',
+    'st.waiting': 'Waiting for the time window', 'st.waiting_auto': 'Waiting for the automatic window', 'st.waiting_storage': 'Waiting for the media storage', 'st.idle': 'All done',
     'st.idleQueue': 'Idle', 'st.setup': 'Not set up yet',
     'chip.active': 'active', 'chip.paused': 'paused', 'chip.busy': 'busy',
     queued: '{n} in the queue', queueEmpty: 'The queue is empty', together: 'total ~{t}', left: '{t} left', thenPause: 'then pause',
@@ -33,7 +33,7 @@ const STR = {
     'v.full': 'Overzicht', 'v.compact': 'Compact', 'v.kept': 'Bewaarde originelen', 'v.gpu': 'Videokaart',
     'f.variant': 'Kaart', 'f.language': 'Taal', 'l.auto': 'Zoals Home Assistant', 'f.url': 'Link naar Shrinkarr (optioneel)', 'f.urlHelp': 'Opent als je op de titel tikt. Leeg = het adres van de integratie.',
     'st.running': 'Bezig met omzetten', 'st.pausing': 'Pauzeert na deze omzetting', 'st.paused': 'Gepauzeerd',
-    'st.waiting': 'Wacht op het tijdvenster', 'st.waiting_auto': 'Wacht op het venster voor automatisch', 'st.idle': 'Alles is klaar',
+    'st.waiting': 'Wacht op het tijdvenster', 'st.waiting_auto': 'Wacht op het venster voor automatisch', 'st.waiting_storage': 'Wacht op de media-opslag', 'st.idle': 'Alles is klaar',
     'st.idleQueue': 'Niets bezig', 'st.setup': 'Nog niet ingesteld',
     'chip.active': 'actief', 'chip.paused': 'pauze', 'chip.busy': 'bezig',
     queued: '{n} in de wachtrij', queueEmpty: 'De wachtrij is leeg', together: 'samen ~{t}', left: 'nog {t}', thenPause: 'daarna pauze',
@@ -251,6 +251,7 @@ class ShrinkarrCard extends HTMLElement {
     if (Q.current && Q.paused) return ['st.pausing', ORANGE, true];
     if (Q.paused) return ['st.paused', ORANGE, false];
     if (Q.state === 'running') return ['st.running', PURPLE, true];
+    if (Q.state === 'waiting_storage') return ['st.waiting_storage', ORANGE, false];
     if (Q.state === 'waiting' || Q.state === 'waiting_auto') return ['st.' + Q.state, BLUE, false];
     if (Q.state === 'setup') return ['st.setup', GREY, false];
     return [Q.queued ? 'st.idleQueue' : 'st.idle', GREEN, false];
@@ -317,7 +318,7 @@ class ShrinkarrCard extends HTMLElement {
       now = `<div class="row k" title="${esc(c.title)} · ${esc(c.subtitle)}"><ha-icon icon="mdi:play"></ha-icon><b>${esc(c.title)} <span>${esc(ep)}</span></b>
         <em><strong>${pct}</strong>${rest ? ' · ' + rest : ''}</em></div>`;
     } else {
-      const label = Q.paused ? this._t('pausedLine') : Q.state === 'waiting' || Q.state === 'waiting_auto' ? this._t('st.' + Q.state) : this._t('nothing');
+      const label = Q.paused ? this._t('pausedLine') : Q.state.startsWith('waiting') ? this._t('st.' + Q.state) : this._t('nothing');
       now = `<div class="row"><ha-icon icon="mdi:${Q.paused ? 'pause' : Q.state.startsWith('waiting') ? 'clock-outline' : 'check-circle-outline'}"></ha-icon><b>${label}</b><em></em></div>`;
     }
     const queue = `<div class="row"><ha-icon icon="mdi:tray-full"></ha-icon><b>${this._t('queued', { n: Q.queued })}</b>
