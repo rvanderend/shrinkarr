@@ -39,7 +39,8 @@ export const DICT = {
     'ring.library': 'Library', 'ring.time': 'Encode time', 'ring.todo': 'To do', 'ring.titles': '{n} titles', 'ring.titles.one': '1 title',
     'ring.counts': '{movies} movies · {series} series',
     'tile.eps': '{n} ep.', 'tile.saved': '{size} saved', 'tile.efficient': 'Already efficient', 'tile.forceCan': 'Efficient, can shrink anyway', 'tile.forceRough': 'not measured yet', 'tile.forceMeasuring': 'Measuring…', 'tile.forceWaiting': 'Waiting to be measured', 'tile.forceError': 'Measuring failed', 'tile.forceNoTarget': 'VMAF target out of reach', 'tile.noGain': 'Too little gain', 'tile.damaged': 'Damaged', 'tile.todo': '{n} to do', 'tile.queued': 'Queued',
-    'sel.count': '<b>{n}</b> selected', 'sel.hint': 'Tap covers to select them', 'sel.allVisible': 'All visible', 'sel.unmeasured': 'All not measured', 'sel.beingMeasured': 'This movie is already being measured',
+    'sel.count': '<b>{n}</b> selected', 'sel.hint': 'Tap covers to select them', 'sel.allVisible': 'All visible', 'sel.unmeasured': 'All not measured', 'sel.allMeasured': 'All measured', 'sel.measured': '{n} measured', 'sel.force': 'Shrink anyway ({n})',
+    'sel.forceConfirm': 'Re-encode {n} measured movies at VMAF {vmaf}: {size} to about {est}?\n\nDolby Vision is dropped (HDR10 stays). Every job measures again before encoding, and keeps the original when the gain is below the minimum.', 'sel.beingMeasured': 'This movie is already being measured',
     'toast.added': '{n} files added to the queue', 'toast.added.one': '1 file added to the queue', 'toast.saved': '{title}: {size} saved',
 
     'detail.file': 'File', 'detail.episodes': 'Episodes', 'detail.all': 'All', 'detail.none': 'None',
@@ -261,7 +262,8 @@ export const DICT = {
     'ring.library': 'Bibliotheek', 'ring.time': 'Rekentijd', 'ring.todo': 'Te doen', 'ring.titles': '{n} titels', 'ring.titles.one': '1 titel',
     'ring.counts': '{movies} films · {series} series',
     'tile.eps': '{n} afl.', 'tile.saved': '{size} bespaard', 'tile.efficient': 'Al efficiënt', 'tile.forceCan': 'Efficiënt, kan toch kleiner', 'tile.forceRough': 'nog niet gemeten', 'tile.forceMeasuring': 'Wordt gemeten…', 'tile.forceWaiting': 'Wacht op meting', 'tile.forceError': 'Meten mislukt', 'tile.forceNoTarget': 'VMAF-doel niet haalbaar', 'tile.noGain': 'Te weinig winst', 'tile.damaged': 'Beschadigd', 'tile.todo': '{n} te doen', 'tile.queued': 'In wachtrij',
-    'sel.count': '<b>{n}</b> geselecteerd', 'sel.hint': 'Tik op covers om te selecteren', 'sel.allVisible': 'Alle zichtbare', 'sel.unmeasured': 'Alle niet gemeten', 'sel.beingMeasured': 'Deze film wordt al gemeten',
+    'sel.count': '<b>{n}</b> geselecteerd', 'sel.hint': 'Tik op covers om te selecteren', 'sel.allVisible': 'Alle zichtbare', 'sel.unmeasured': 'Alle niet gemeten', 'sel.allMeasured': 'Alle gemeten', 'sel.measured': '{n} gemeten', 'sel.force': 'Toch verkleinen ({n})',
+    'sel.forceConfirm': '{n} gemeten films opnieuw coderen bij VMAF {vmaf}: {size} naar ongeveer {est}?\n\nDolby Vision vervalt (HDR10 blijft). Elke job meet vóór het coderen opnieuw, en houdt het origineel als de winst onder de minimale besparing blijft.', 'sel.beingMeasured': 'Deze film wordt al gemeten',
     'toast.added': '{n} bestanden toegevoegd aan de wachtrij', 'toast.added.one': '1 bestand toegevoegd aan de wachtrij', 'toast.saved': '{title}: {size} bespaard',
 
     'detail.file': 'Bestand', 'detail.episodes': 'Afleveringen', 'detail.all': 'Alles', 'detail.none': 'Niets',

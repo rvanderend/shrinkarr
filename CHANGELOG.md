@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome, so you can decide per movie. Conversions go first, *Stop* drops the ones still waiting, and nothing is converted by itself. Before, every movie had to be opened to measure it.
+- **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome. Conversions go first, *Stop* drops the ones still waiting, and nothing is converted by itself.
+- **Shrink anyway for several movies:** in the same selection, *Shrink anyway* queues the movies whose measurement reached the target with enough gain, after a confirm with the total size before and after. Movies without a measurement are left out. Before, every movie had to be opened to measure and to queue it.
 
 ## 1.0.10
 

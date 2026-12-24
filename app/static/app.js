@@ -407,16 +407,37 @@ function selectAll(items) {
   $$('#grid .tile').forEach((el) => el.classList.toggle('selected', S.selected.has(el.dataset.key))); updateSelectionBar();
 }
 
-// Selecting under "Shrink anyway": measure the quality of several movies, one after the other.
+// Selecting under "Shrink anyway": measure the quality of several movies, one after the other, and queue the
+// ones whose measurement reached the target with enough gain. Not measured yet: no size to decide on, so not queued.
 function measureBar(bar) {
   const items = S.lib.items.filter((i) => S.selected.has(i.key) && selectable(i));
+  const isReady = (i) => i.force.measured && !i.force.failed && !i.force.error;
+  const isNew = (i) => !i.force.measured && !i.force.failed && !i.force.error;
+  const ready = items.filter(isReady), visible = filtered().filter(selectable);
+  const size = ready.reduce((s, i) => s + i.size, 0), est = ready.reduce((s, i) => s + i.force.estSize, 0);
   bar.hidden = false;
   bar.innerHTML = `
-    <div class="info">${items.length ? `${t('sel.count', { n: items.length })} · <span class="num">${bytes(items.reduce((s, i) => s + i.size, 0))}</span>` : t('sel.hint')}</div>
-    <button class="btn sm ghost" id="sel-all">${t('sel.unmeasured')}</button>
+    <div class="info">${!items.length ? t('sel.hint') : `${t('sel.count', { n: items.length })} · ${ready.length
+    ? `${t('sel.measured', { n: ready.length })}: <span class="num">${bytes(size)} → ~${bytes(est)}</span> · <span class="good num">−${bytes(size - est)}</span>`
+    : `<span class="num">${bytes(items.reduce((s, i) => s + i.size, 0))}</span>`}`}</div>
+    ${visible.some(isNew) ? `<button class="btn sm ghost" id="sel-all">${t('sel.unmeasured')}</button>` : ''}
+    ${visible.some(isReady) ? `<button class="btn sm ghost" id="sel-ready">${t('sel.allMeasured')}</button>` : ''}
     <button class="btn sm ghost" id="sel-none">${t('common.cancel')}</button>
-    <button class="btn grad" id="sel-go" ${items.length ? '' : 'disabled'}>${I.flask}${t('force.measure')}</button>`;
-  $('#sel-all').onclick = () => selectAll(filtered().filter((i) => selectable(i) && !i.force.measured && !i.force.failed && !i.force.error));
+    <button class="btn ${ready.length ? '' : 'grad'}" id="sel-go" ${items.length ? '' : 'disabled'}>${I.flask}${t('force.measure')}</button>
+    ${ready.length ? `<button class="btn grad" id="sel-force">${I.shrink}${t('sel.force', { n: ready.length })}</button>` : ''}`;
+  $('#sel-all')?.addEventListener('click', () => { S.selected.clear(); selectAll(visible.filter(isNew)); });
+  $('#sel-ready')?.addEventListener('click', () => { S.selected.clear(); selectAll(visible.filter(isReady)); });
+  $('#sel-force')?.addEventListener('click', async (e) => {
+    if (!confirm(t('sel.forceConfirm', { n: ready.length, size: bytes(size), est: bytes(est), vmaf: S.jobs?.forceVmaf ?? '' }))) return;
+    e.target.closest('button').disabled = true;
+    try {
+      const r = await post('/api/jobs', { items: ready.map((i) => ({ kind: i.kind, id: i.id })), preset: S.preset, force: true });
+      toast(t('toast.added', { n: r.added }), 'good');
+      if (r.readOnly) toast(t('toast.readOnly', { n: r.readOnly }), 'bad');
+      $('#select-btn').click();
+      await pollJobs(); await loadLibrary(); updateGrid();
+    } catch (err) { toast(err.message, 'bad'); updateSelectionBar(); }
+  });
   $('#sel-none').onclick = () => $('#select-btn').click();
   $('#sel-go').onclick = async () => {
     $('#sel-go').disabled = true;
