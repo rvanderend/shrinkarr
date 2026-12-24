@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome, so you can decide per movie. Conversions go first, *Stop* drops the ones still waiting, and nothing is converted by itself. Before, every movie had to be opened to measure it.
+
 ## 1.0.10
 
 - **Measuring for Shrink anyway runs in the background:** at 4K it can take ten minutes, longer than a phone or a reverse proxy keeps a request open, so the panel showed *Load failed* while the server went on measuring. Now *Measure quality* starts the measurement and the panel says it is running; it can be closed, and the result shows up in it (and on the tile) when it is done. (#18)
