@@ -231,20 +231,21 @@ async def probe(path: str) -> dict:
     return json.loads(out)
 
 
-CC_POINTS = (0.02, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9)
+CC_POINTS = [(i + 0.5) / 12 for i in range(12)]
 
 
 async def has_captions(path: str, p: dict) -> bool:
     """Whether the video stream carries closed captions. Only decoded frames tell: the `closed_captions` field
-    of a plain ffprobe is always 0. Looks at a second of video at a few points spread over the file."""
+    of a plain ffprobe is always 0. Looks at a few frames at points spread over the file
+    (decoding is what takes the time: about 0.4 s per point at 4K)."""
     dur, v = duration_of(p), streams(p, "video")[0]
-    points = ",".join(f"{dur * x:.2f}%+#24" for x in CC_POINTS) if dur else "%+#200"
+    points = ",".join(f"{dur * x:.2f}%+#8" for x in CC_POINTS) if dur else "%+#200"
     proc = await asyncio.create_subprocess_exec(
-        config.FFPROBE, "-v", "error", "-select_streams", str(v["index"]), "-read_intervals", points,
+        config.FFPROBE, "-v", "error", "-threads", "0", "-select_streams", str(v["index"]), "-read_intervals", points,
         "-show_entries", "frame_side_data=side_data_type", "-of", "csv", path,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), 120)
+        out, _ = await asyncio.wait_for(proc.communicate(), 600)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
