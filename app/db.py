@@ -4,6 +4,7 @@ import re
 import sqlite3
 import threading
 import time
+from urllib.parse import urlsplit
 
 from . import config
 
@@ -174,8 +175,25 @@ def get_settings() -> dict:
     return dict(_settings_cache)
 
 
+def host_of(url: str) -> str:
+    """The host name in a URL or a plain host (smtp_host)."""
+    url = (url or "").strip()
+    try:
+        return (urlsplit(url if "://" in url else f"//{url}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def set_settings(values: dict) -> dict:
     global _settings_cache
+    # A stored key or password belongs to one server: with another host it has to be filled in again,
+    # or whoever can change the address could have it sent to a server of their own.
+    old = get_settings()
+    for host_key, secret in config.SECRET_HOSTS.items():
+        if host_key in values and old[secret] and old[host_key] and host_of(values[host_key]) != host_of(old[host_key]):
+            new = values.get(secret)
+            if not new or "•" in new:
+                values = {**values, secret: ""}
     for k, v in values.items():
         if k not in config.DEFAULT_SETTINGS:
             continue

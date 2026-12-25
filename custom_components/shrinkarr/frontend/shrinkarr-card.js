@@ -210,8 +210,8 @@ class ShrinkarrCard extends HTMLElement {
 
   // --- formatting ---------------------------------------------------------------
   _t(key, vars = {}) {
-    const s = STR[this._lang][key] ?? STR.en[key] ?? key;
-    return s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+    const s = STR[this._lang][key] ?? STR.en[key] ?? esc(key);
+    return s.replace(/\{(\w+)\}/g, (_, k) => esc(vars[k] ?? ''));
   }
   _nf(v, d = 0) { return Number(v).toLocaleString(this._lang, { minimumFractionDigits: d, maximumFractionDigits: d }); }
   _bytes(b) {

@@ -59,7 +59,8 @@ export function bindConnections(root, prefix, onSaved) {
   for (const [app, [k1, k2]] of Object.entries(keys)) {
     const [a, b] = ids[app].map((x) => $(`#${prefix}-${app}-${x}`, root));
     if (!a || !b) continue;  // block not shown (wizard)
-    a.onchange = async () => { await save({ [k1]: a.value.trim() }); onSaved?.(); };
+    // Another server: the stored key is dropped, so show that it has to be filled in again.
+    a.onchange = async () => { if (await save({ [k1]: a.value.trim() })) b.value = SET[k2]; onSaved?.(); };
     b.onchange = async () => { await save({ [k2]: b.value.trim() }); b.value = SET[k2]; onSaved?.(); };
   }
   $$('[data-test]', root).forEach((btn) => btn.addEventListener('click', async () => {
@@ -262,7 +263,7 @@ function bindNotify(root) {
     'n-from': 'notify_from', 'n-to': 'notify_to', 'po-token': 'pushover_token', 'po-user': 'pushover_user',
     'po-device': 'pushover_device', 'n-public': 'public_url' };
   for (const [id, key] of Object.entries(map)) {
-    $('#' + id, root).onchange = async (e) => { if (await save({ [key]: e.target.value.trim() }) && key in SET) e.target.value = SET[key]; };
+    $('#' + id, root).onchange = async (e) => { if (await save({ [key]: e.target.value.trim() }) && key in SET) e.target.value = SET[key]; if (id === 'n-host') $('#n-pass', root).value = SET.smtp_password; };
   }
   $('#n-port', root).onchange = (e) => save({ smtp_port: parseInt(e.target.value, 10) || 25 });
   $('#po-prio', root).onchange = (e) => save({ pushover_priority: +e.target.value });
@@ -347,7 +348,7 @@ export async function renderSettings(S) {
         <div class="presets" id="presets">${['high', 'balanced', 'max'].map((k) => `
           <button class="preset ${s.preset === k ? 'on' : ''}" data-v="${k}"><b>${presetLabel(k)}</b><span>${t('preset.' + k + '.help')}</span></button>`).join('')}</div>
         <h4>${t('set.minSavings')}</h4><p class="help">${t('set.minSavingsHelp')}</p>
-        <div class="srow"><input type="range" id="min-sav" min="0" max="50" step="5" value="${s.min_savings}" aria-label="${t('set.minSavings')}"><b class="num" id="min-sav-v">${s.min_savings}%</b></div>
+        <div class="srow"><input type="range" id="min-sav" min="0" max="50" step="5" value="${esc(s.min_savings)}" aria-label="${t('set.minSavings')}"><b class="num" id="min-sav-v">${esc(s.min_savings)}%</b></div>
         <h4>${t('set.forceVmaf')}</h4><p class="help">${t('set.forceVmafHelp')}</p>
         <div class="srow">${sel('force-vmaf', [93, 94, 95, 96, 97].map((n) => [n, `VMAF ${n}`]), s.force_vmaf)}</div>
         <h4>${t('set.keep')}</h4><p class="help">${t('set.keepHelp')}</p>

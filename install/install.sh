@@ -125,11 +125,12 @@ else
     [[ -n $SK_VERSION ]] || SK_VERSION=main
   fi
   if [[ ! -d $APP/.git ]]; then
-    rm -rf /tmp/shrinkarr-venv
-    [[ -d $APP/.venv ]] && mv "$APP/.venv" /tmp/shrinkarr-venv
+    OLD_VENV=$(mktemp -d)
+    [[ -d $APP/.venv ]] && mv "$APP/.venv" "$OLD_VENV/.venv"
     rm -rf "$APP"
     git clone -q "$REPO" "$APP"
-    [[ -d /tmp/shrinkarr-venv ]] && mv /tmp/shrinkarr-venv "$APP/.venv"
+    [[ -d $OLD_VENV/.venv ]] && mv "$OLD_VENV/.venv" "$APP/.venv"
+    rm -rf "$OLD_VENV"
   fi
   git -C "$APP" fetch -q --tags --force origin
   # A release is a tag; anything else is a branch on GitHub.
@@ -144,7 +145,7 @@ fi
 "$APP/.venv/bin/pip" -q install --upgrade pip >/dev/null
 "$APP/.venv/bin/pip" -q install -r "$APP/requirements.txt"
 chown -R root:root "$APP"
-install -d -o shrinkarr -g "$GROUP" -m 750 "$DATA"
+install -d -o shrinkarr -g "$GROUP" -m 700 "$DATA"  # keys and tokens; the media group has no business here
 install -d -o shrinkarr -g "$GROUP" -m 770 "$WORK"
 chown shrinkarr:"$GROUP" "$WORK"
 ok "Installed in $APP ($(grep -oP '^VERSION = "\K[^"]+' "$APP/app/config.py"))"

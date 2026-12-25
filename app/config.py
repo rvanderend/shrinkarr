@@ -5,6 +5,7 @@ settings page). The environment only holds where things are stored, plus optiona
 older installs that were configured through /etc/shrinkarr/config.env.
 """
 import os
+import re
 from pathlib import Path
 
 VERSION = "1.0.10"
@@ -96,6 +97,49 @@ DEFAULT_SETTINGS = {
 }
 SECRET_SETTINGS = ("sonarr_api_key", "radarr_api_key", "plex_token", "smtp_password",
                    "pushover_token", "pushover_user")
+# The server each secret is sent to.
+SECRET_HOSTS = {"sonarr_url": "sonarr_api_key", "radarr_url": "radarr_api_key", "plex_url": "plex_token",
+                "smtp_host": "smtp_password"}
+
+_CHOICES = {"language": ("en", "nl"), "encoder": ("auto", *ENCODERS), "preset": tuple(PRESETS),
+            "auto_preset": tuple(PRESETS), "notify_method": ("email", "pushover"),
+            "smtp_security": ("none", "starttls", "ssl")}
+_RANGES = {"min_savings": (0, 90), "force_vmaf": (50, 100), "keep_days": (0, 3650), "smtp_port": (1, 65535),
+           "auto_delay_hours": (0, 8760), "pushover_priority": (-2, 2)}
+_TIMES = ("window_start", "window_end", "auto_window_start", "auto_window_end", "notify_time")
+# Set through their own calls (/api/auth, /api/setup/complete).
+_NOT_HERE = ("auth_enabled", "auth_user", "setup_done")
+
+
+def clean_settings(values: dict) -> dict:
+    """The settings from a request, checked: unknown keys are left out, a value of the wrong kind raises
+    ValueError with the name of the setting."""
+    out = {}
+    for k, v in values.items():
+        if k not in DEFAULT_SETTINGS or k in _NOT_HERE:
+            continue
+        default = DEFAULT_SETTINGS[k]
+        if k in _RANGES:
+            try:
+                v = float(v) if not isinstance(v, bool) else None
+                ok = v is not None and _RANGES[k][0] <= v <= _RANGES[k][1]
+                v = int(v) if ok and v == int(v) else v
+            except (TypeError, ValueError):
+                ok = False
+        elif k in _CHOICES:
+            ok = v in _CHOICES[k] if isinstance(v, str) else False
+        elif k in _TIMES:
+            ok = isinstance(v, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v) is not None
+        elif k == "path_mappings":
+            ok = isinstance(v, list) and all(isinstance(m, dict) and all(isinstance(x, str) for x in m.values()) for m in v)
+        elif isinstance(default, list):
+            ok = isinstance(v, list) and all(isinstance(x, str) for x in v)
+        else:
+            ok = type(v) is type(default)
+        if not ok:
+            raise ValueError(k)
+        out[k] = v
+    return out
 
 
 def legacy_env() -> dict:

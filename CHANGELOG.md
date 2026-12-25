@@ -10,6 +10,15 @@
 - **The queue waits for the storage:** with the media share offline, every job was skipped within seconds as *read-only*, and automatic ones were left alone for a week. Now the queue shows that the storage is not available and goes on when it is back.
 - **Undo** no longer replaces a newer version that Sonarr or Radarr downloaded in the meantime.
 
+Security:
+
+- **The login could be bypassed** by anyone who could reach the port, with a made-up `Host` header (CVE-2026-48710 in Starlette). The check no longer looks at that header, and Starlette is updated.
+- **Stored keys only go to their own server.** The connection test could send the stored Sonarr, Radarr or Plex key to any address. With another host name in the address, the key (and the SMTP password with another mail server) now has to be filled in again.
+- **Other websites can't give Shrinkarr orders** through your browser any more. A script that changes something needs the `X-Api-Key` header, `?apikey=` or `Content-Type: application/json`; Home Assistant and the webhooks keep working.
+- Settings are checked on the server; a made-up value could run a script in the Home Assistant card.
+- With the login on, the API key can no longer change the login or replace itself.
+- Trying many passwords at the same time no longer gets around the delay after a wrong one. The data folder, with the keys, is readable for the service only (after an update with the install script).
+
 ## 1.0.10
 
 - **Measuring for Shrink anyway runs in the background:** at 4K it can take ten minutes, longer than a phone or a reverse proxy keeps a request open, so the panel showed *Load failed* while the server went on measuring. Now *Measure quality* starts the measurement and the panel says it is running; it can be closed, and the result shows up in it (and on the tile) when it is done. (#18)

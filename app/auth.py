@@ -84,4 +84,4 @@ def new_api_key() -> str:
 
 
 def check_api_key(value: str | None) -> bool:
-    return bool(value) and hmac.compare_digest(value, api_key())
+    return bool(value) and hmac.compare_digest(value.encode(), api_key().encode())

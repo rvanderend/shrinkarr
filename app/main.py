@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import shutil
 import time
 from collections import Counter
@@ -51,19 +52,44 @@ PUBLIC_API = ("/api/auth/", "/api/hook/", "/api/health")
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
-    path = request.url.path
-    if path.startswith("/api/") and not path.startswith(PUBLIC_API) and auth.enabled():
-        key = request.headers.get("x-api-key") or request.query_params.get("apikey")
-        if not auth.check_cookie(request.cookies.get(auth.COOKIE)) and not auth.check_api_key(key):
-            return JSONResponse({"detail": "login"}, status_code=401)
+    # The path the router uses. request.url is built from the Host header, which the client chooses.
+    path = request.scope["path"]
+    if not path.startswith("/api/"):
+        return await call_next(request)
+    key = request.headers.get("x-api-key") or request.query_params.get("apikey")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not path.startswith("/api/hook/") \
+            and not _own_request(request, key):
+        return JSONResponse({"detail": "cross-site"}, status_code=403)
+    if not path.startswith(PUBLIC_API) and auth.enabled():
+        if not auth.check_cookie(request.cookies.get(auth.COOKIE)):
+            if not auth.check_api_key(key):
+                return JSONResponse({"detail": "login"}, status_code=401)
+            if (request.method, path) in LOGIN_ONLY:
+                return JSONResponse({"detail": "login only"}, status_code=403)
     return await call_next(request)
+
+
+# What the API key can't do when the login is on: change the login, or replace the key itself.
+LOGIN_ONLY = {("PUT", "/api/auth"), ("POST", "/api/apikey")}
+
+
+def _own_request(request: Request, key: str | None) -> bool:
+    """False for a request that another website can make the browser send. Such a request can't have a JSON
+    content type or an own header without a CORS preflight, which Shrinkarr never answers. Comparing Origin
+    with Host would go wrong behind a reverse proxy that changes Host."""
+    site = request.headers.get("sec-fetch-site")
+    if site and site not in ("same-origin", "none"):
+        return False
+    ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    return ctype == "application/json" or "x-api-key" in request.headers or auth.check_api_key(key)
 
 
 @app.middleware("http")
 async def no_stale_assets(request: Request, call_next):
     # ES modules import each other without a version in the URL: always revalidate them.
     resp = await call_next(request)
-    if request.url.path.startswith("/static/") and request.url.path.endswith((".js", ".css", ".html")):
+    path = request.scope["path"]
+    if path.startswith("/static/") and path.endswith((".js", ".css", ".html")):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
 
@@ -78,9 +104,13 @@ async def health():
     return {"ok": True, "version": config.VERSION}
 
 
-def _unmask(value: str, key: str) -> str:
-    """A masked secret from the web UI means: use the stored one."""
-    return db.get_settings()[key] if value and "•" in value else value
+def _unmask(value: str, key: str, url: str, url_key: str) -> str:
+    """A masked secret from the web UI means: use the stored one, but only for the server it belongs to.
+    Empty when it has to be filled in again."""
+    if "•" not in value:
+        return value.strip()
+    s = db.get_settings()
+    return s[key] if db.host_of(url) == db.host_of(s[url_key]) else ""
 
 
 # --- login --------------------------------------------------------------------
@@ -96,13 +126,19 @@ async def auth_status(request: Request):
     return {"enabled": auth.enabled(), "loggedIn": bool(user) or not auth.enabled(), "user": user}
 
 
+# At most this many logins at a time, so sending many at once doesn't get around the delay after a wrong one.
+_login_slots = asyncio.Semaphore(3)
+
+
 @app.post("/api/auth/login")
 async def auth_login(req: LoginReq, request: Request):
     s = db.get_settings()
     stored = db.get_state("auth_hash") or ""
-    if not (req.user.strip() == s["auth_user"] and auth.check_password(req.password, stored)):
-        await asyncio.sleep(1.5)
-        raise HTTPException(401, "wrong")
+    async with _login_slots:
+        good = await asyncio.to_thread(auth.check_password, req.password, stored)  # scrypt takes a while
+        if not (req.user.strip() == s["auth_user"] and good):
+            await asyncio.sleep(1.5)
+            raise HTTPException(401, "wrong")
     resp = JSONResponse({"ok": True})
     resp.set_cookie(auth.COOKIE, auth.make_cookie(s["auth_user"]), max_age=auth.MAX_AGE, httponly=True,
                     samesite="lax", secure=request.url.scheme == "https")
@@ -742,6 +778,10 @@ async def settings_get():
 
 @app.put("/api/settings")
 async def settings_put(values: dict):
+    try:
+        values = config.clean_settings(values)
+    except ValueError as e:
+        raise HTTPException(400, f"Invalid value for {e}") from e
     before = db.get_settings()
     s = db.set_settings(values)
     if any(before[k] != s[k] for k in CONNECTION_KEYS):
@@ -866,7 +906,10 @@ class ArrTestReq(BaseModel):
 async def test_arr(req: ArrTestReq):
     if req.app not in arr.APPS:
         raise HTTPException(400)
-    return await arr.test_arr(req.app, req.url, _unmask(req.api_key, f"{req.app}_api_key"))
+    key = _unmask(req.api_key, f"{req.app}_api_key", req.url, f"{req.app}_url")
+    if not key:
+        return {"ok": False, "error": tr("key_again")}
+    return await arr.test_arr(req.app, req.url, key)
 
 
 class PlexTestReq(BaseModel):
@@ -876,7 +919,10 @@ class PlexTestReq(BaseModel):
 
 @app.post("/api/test/plex")
 async def test_plex(req: PlexTestReq):
-    return await arr.test_plex(req.url, _unmask(req.token, "plex_token"))
+    token = _unmask(req.token, "plex_token", req.url, "plex_url")
+    if not token:
+        return {"ok": False, "error": tr("key_again")}
+    return await arr.test_plex(req.url, token)
 
 
 def _suggest_plex(root: str, local: str, library_paths: list[str]) -> dict | None:
@@ -1000,7 +1046,7 @@ async def hooks_install():
 
 @app.post("/api/hook/{app_name}")
 async def hook(app_name: str, request: Request, token: str = ""):
-    if app_name not in arr.APPS or token != auto.hook_token():
+    if app_name not in arr.APPS or not secrets.compare_digest(token.encode(), auto.hook_token().encode()):
         raise HTTPException(403)
     payload = await request.json()
     asyncio.create_task(auto.handle_webhook(app_name, payload))
