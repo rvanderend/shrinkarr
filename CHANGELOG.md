@@ -9,6 +9,8 @@
 - **Kept originals don't get lost:** removing a conversion from the history only takes it off the list (it asks first when the original is still kept, and the total saved stays right); a kept original that can't be deleted because the storage is offline stays on the list; and a restart just after a file was replaced finishes that job instead of forgetting the original.
 - **The queue waits for the storage:** with the media share offline, every job was skipped within seconds as *read-only*, and automatic ones were left alone for a week. Now the queue shows that the storage is not available and goes on when it is back.
 - **Undo** no longer replaces a newer version that Sonarr or Radarr downloaded in the meantime.
+- **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome. Conversions go first, *Stop* drops the ones still waiting, and nothing is converted by itself.
+- **Shrink anyway for several movies:** in the same selection, *Shrink anyway* queues the movies whose measurement reached the target with enough gain, after a confirm with the total size before and after. Movies without a measurement are left out. Before, every movie had to be opened to measure and to queue it.
 
 Security:
 

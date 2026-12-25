@@ -251,13 +251,15 @@ def _force_summary(item: dict, files: list[dict], model: media.Model, ours: set,
     so it can be found without opening every movie. None for series and for files with a job."""
     if item["kind"] != "movie":
         return None
+    key = f"movie:{item['id']}"
     for f in files:
         fv = None if f["job"] else _force_view(f, model, ours, outcomes)
         if fv and fv["candidate"]:
             o = fv["outcome"]
             est = fv["estSize"] if fv["measured"] else media.force_estimate(f, model, None)["size"]
-            return {"estSize": est, "measured": fv["measured"], "measuring": f"movie:{item['id']}" in FORCE_MEASURING,
-                    "vmaf": fv.get("vmaf"), "failed": o["result"] if o else None}
+            return {"estSize": est, "measured": fv["measured"], "measuring": key in FORCE_MEASURING,
+                    "waiting": key in FORCE_WAITING, "error": key in FORCE_ERRORS, "vmaf": fv.get("vmaf"),
+                    "failed": o["result"] if o else None}
     return None
 
 
@@ -336,7 +338,8 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
     s["vmaf"] = bool(await media.vmaf_ffmpeg())
     s["forceVmaf"] = db.get_settings()["force_vmaf"]
     key = f"{s['kind']}:{item_id}"
-    s["forceMeasuring"] = key in FORCE_MEASURING
+    s["forceWaiting"] = key in FORCE_WAITING
+    s["forceMeasuring"] = key in FORCE_MEASURING or s["forceWaiting"]
     s["forceError"] = FORCE_ERRORS.get(key)
     s.update(overview=it.get("overview"), genres=it.get("genres"), network=it.get("network", ""),
              fanart=it["images"].get("fanart"), preset=preset)
@@ -396,24 +399,19 @@ async def precise_estimate(req: EstimateReq):
 # the detail panel asks how it is going.
 FORCE_MEASURING: dict[str, float] = {}
 FORCE_ERRORS: dict[str, str] = {}
+FORCE_WAITING: list[str] = []   # picked together in the library, measured one by one (not kept over a restart)
 _force_tasks: set = set()
+_force_batch_task: asyncio.Task | None = None
 
 
-async def _force_measure(req: EstimateReq, preset: str, it: dict):
-    """Shrink anyway: starts the search for the quality value that reaches the VMAF target on a few fragments
-    of the (largest) qualifying file, so the expected size is known before the job is queued. Returns the
-    detail right away, with forceMeasuring; the result lands in the detail when it is done."""
-    key = f"{req.kind}:{req.id}"
-    if key in FORCE_MEASURING:
-        return await item_detail(req.kind, req.id, preset)
+async def _force_file(it: dict) -> dict:
+    """The (largest) file of an item that Shrink anyway can measure; an HTTPException says why there is none."""
     ours = db.reencoded()
     files = [f for f in it["files"] if media.force_candidate(f) and (f["kind"], f["fileId"]) not in ours]
     if not files:
         raise HTTPException(400, tr("force_none"))
     if not await media.vmaf_ffmpeg():
         raise HTTPException(400, tr("force_no_vmaf"))
-    if WORKER.current:
-        raise HTTPException(409, "busy")
     f = max(files, key=lambda x: x["size"])
     p = await media.probe(f["path"])
     if media.reencoded_by_us(p):
@@ -421,6 +419,19 @@ async def _force_measure(req: EstimateReq, preset: str, it: dict):
     dv = media.video_info(p)["dv"]
     if dv and dv["compat"] == 0:
         raise HTTPException(400, tr("dv_no_base", profile=dv["profile"]))
+    return f
+
+
+async def _force_measure(req: EstimateReq, preset: str, it: dict):
+    """Shrink anyway: starts the search for the quality value that reaches the VMAF target on a few fragments
+    of the (largest) qualifying file, so the expected size is known before the job is queued. Returns the
+    detail right away, with forceMeasuring; the result lands in the detail when it is done."""
+    key = f"{req.kind}:{req.id}"
+    if key in FORCE_MEASURING or key in FORCE_WAITING:
+        return await item_detail(req.kind, req.id, preset)
+    if WORKER.current:
+        raise HTTPException(409, "busy")
+    f = await _force_file(it)
     FORCE_MEASURING[key] = time.time()
     FORCE_ERRORS.pop(key, None)
     task = asyncio.create_task(_force_run(key, f))
@@ -454,6 +465,59 @@ async def _force_run(key: str, f: dict):
         FORCE_ERRORS[key] = str(e) or e.__class__.__name__
     finally:
         FORCE_MEASURING.pop(key, None)
+
+
+class MeasureReq(BaseModel):
+    ids: list[int]   # movies
+
+
+@app.post("/api/measure")
+async def measure_batch(req: MeasureReq):
+    """Shrink anyway: measures several movies, one after the other. Only measures, nothing is queued to convert."""
+    global _force_batch_task
+    if not await media.vmaf_ffmpeg():
+        raise HTTPException(400, tr("force_no_vmaf"))
+    added = 0
+    for i in dict.fromkeys(req.ids):
+        key = f"movie:{i}"
+        if key in FORCE_MEASURING or key in FORCE_WAITING or not arr.LIB.item("movie", i):
+            continue
+        FORCE_ERRORS.pop(key, None)
+        FORCE_WAITING.append(key)
+        added += 1
+    if FORCE_WAITING and (_force_batch_task is None or _force_batch_task.done()):
+        _force_batch_task = asyncio.create_task(_force_batch())
+    return {"added": added}
+
+
+@app.delete("/api/measure")
+async def measure_stop():
+    """Drops the movies that are still waiting; the measurement that is running finishes."""
+    n = len(FORCE_WAITING)
+    FORCE_WAITING.clear()
+    return {"removed": n}
+
+
+async def _force_batch():
+    while FORCE_WAITING:
+        if WORKER.current:  # a conversion goes first: both on the GPU would spoil the speed of each
+            await asyncio.sleep(5)
+            continue
+        key = FORCE_WAITING.pop(0)
+        FORCE_MEASURING[key] = time.time()
+        try:
+            it = arr.LIB.item("movie", int(key.split(":")[1]))
+            active = _active_jobs()
+            if not it or any((f["kind"], f["fileId"]) in active for f in it["files"]):
+                continue  # gone, or queued to convert in the meantime
+            await _force_run(key, await _force_file(it))
+        except HTTPException as e:
+            FORCE_ERRORS[key] = str(e.detail)
+        except Exception as e:  # noqa: BLE001
+            log.exception("Shrink anyway measurement failed")
+            FORCE_ERRORS[key] = str(e) or e.__class__.__name__
+        finally:
+            FORCE_MEASURING.pop(key, None)
 
 
 @app.get("/api/cover/{app_name}/{item_id}/{kind}")
@@ -543,7 +607,8 @@ async def jobs():
     return {"state": WORKER.state, "queue": queue, "recent": recent, "totals": {**tot, "failed": failed},
             "paused": s["paused"], "window": f"{s['window_start']}–{s['window_end']}",
             "bypass": bool(db.get_state("window_bypass")) and s["window_enabled"] and not in_window(s),
-            "autoWindow": f"{s['auto_window_start']}–{s['auto_window_end']}", "forceVmaf": s["force_vmaf"]}
+            "autoWindow": f"{s['auto_window_start']}–{s['auto_window_end']}", "forceVmaf": s["force_vmaf"],
+            "measuring": list(FORCE_MEASURING), "measureWaiting": len(FORCE_WAITING)}
 
 
 @app.post("/api/queue/start-now")

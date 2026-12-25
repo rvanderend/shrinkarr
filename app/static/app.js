@@ -112,6 +112,7 @@ async function renderLibrary() {
         <div class="chips" id="chips"></div>
       </div>
     </div>
+    <div id="measure-note"></div>
     <div class="grid ${S.selecting ? 'selecting' : ''}" id="grid"></div>`;
   if (f.root !== 'all' && !S.lib.roots.some((r) => r.path === f.root)) f.root = 'all';
   renderChips();
@@ -126,7 +127,8 @@ async function renderLibrary() {
     if (k === 'preset') {
       S.preset = v; store.set('preset', S.preset); renderChips(); await loadLibrary(); updateGrid(); return;
     }
-    f[k] = v; saveFilters(); renderChips(); updateGrid();
+    if (k === 'show') S.selected.clear();  // what can be selected depends on it
+    f[k] = v; saveFilters(); renderChips(); updateGrid(); updateSelectionBar();
   };
   $('#chips').addEventListener('change', (e) => { if (e.target.dataset.k) setChip(e.target.dataset.k, e.target.value); });
   $('#chips').addEventListener('click', async (e) => {
@@ -171,6 +173,8 @@ function saveFilters() { store.set('filters', S.f); }
 
 // Under "Shrink anyway" a tile shows the forced re-encode instead of the normal estimate (which is nothing).
 const forceShown = (i) => S.f.show === 'force' && i.force;
+// Under "Shrink anyway" selecting is for measuring several movies; elsewhere for shrinking them.
+const selectable = (i) => (S.f.show === 'force' ? !!i.force && !i.force.measuring && !i.force.waiting : i.convertible > 0);
 const shown = (i) => (forceShown(i) ? { estSize: i.force.estSize, estSeconds: 0 } : i);
 
 function filtered() {
@@ -298,15 +302,17 @@ function updateStats() {
 
 function forceTileHtml(i) {
   const fo = i.force, pct = savePct(i.size, fo.estSize);
-  const foot = fo.measuring ? `<span>${t('tile.forceMeasuring')}</span>` : fo.failed ? `<span>${fo.failed === 'no_target' ? t('tile.forceNoTarget') : t('tile.noGain')}</span>`
+  const foot = fo.measuring ? `<span>${t('tile.forceMeasuring')}</span>` : fo.waiting ? `<span>${t('tile.forceWaiting')}</span>`
+    : fo.error ? `<span class="bad">${t('tile.forceError')}</span>` : fo.failed ? `<span>${fo.failed === 'no_target' ? t('tile.forceNoTarget') : t('tile.noGain')}</span>`
     : fo.measured ? `<span class="good num">−${bytes(i.size - fo.estSize)}</span><span class="num">VMAF ${fo.vmaf.toFixed(1)}</span>`
       : `<span class="good num">−${bytes(i.size - fo.estSize)}</span><span>${t('tile.forceRough')}</span>`;
-  return `<div class="tile ${fo.failed ? 'dim' : ''}" data-key="${i.key}" tabindex="0">
+  return `<div class="tile ${fo.failed ? 'dim' : ''} ${S.selected.has(i.key) ? 'selected' : ''}" data-key="${i.key}" tabindex="0">
     <div class="poster">
       <div class="ph">${esc(i.title)}</div>
       ${i.poster ? `<img loading="lazy" src="${i.poster}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
       <div class="tags"><span class="badge good">${esc(i.codec)}</span><span class="badge">${esc(i.resolution)}</span></div>
       <div class="shade"><span class="num">${bytes(i.size)}</span>${fo.failed ? '' : `<span class="num">−${pct}%</span>`}</div>
+      <div class="check">${I.check}</div>
       <div class="ov-slot">${overlayHtml(i.key)}</div>
     </div>
     <div class="meta">
@@ -369,6 +375,7 @@ function overlayHtml(key) {
 export function updateGrid() {
   if (!$('#grid')) return;
   updateStats();
+  updateMeasureNote();
   const items = filtered();
   $('#grid').innerHTML = items.length ? items.map(tileHtml).join('')
     : `<div class="empty" style="grid-column:1/-1">${I.film}<p>${t('lib.nothing')}</p></div>`;
@@ -385,7 +392,7 @@ function onTileClick(e) {
   const key = el.dataset.key;
   if (S.selecting) {
     const item = S.lib.items.find((i) => i.key === key);
-    if (!item || item.convertible === 0) { toast(t('lib.alreadyEfficient')); return; }
+    if (!item || !selectable(item)) { toast(t(S.f.show === 'force' ? 'sel.beingMeasured' : 'lib.alreadyEfficient')); return; }
     if (S.selected.has(key)) S.selected.delete(key); else S.selected.add(key);
     el.classList.toggle('selected', S.selected.has(key));
     updateSelectionBar();
@@ -395,9 +402,71 @@ function onTileClick(e) {
   location.hash = `#/item/${kind}/${id}`;
 }
 
+function selectAll(items) {
+  items.forEach((i) => S.selected.add(i.key));
+  $$('#grid .tile').forEach((el) => el.classList.toggle('selected', S.selected.has(el.dataset.key))); updateSelectionBar();
+}
+
+// Selecting under "Shrink anyway": measure the quality of several movies, one after the other, and queue the
+// ones whose measurement reached the target with enough gain. Not measured yet: no size to decide on, so not queued.
+function measureBar(bar) {
+  const items = S.lib.items.filter((i) => S.selected.has(i.key) && selectable(i));
+  const isReady = (i) => i.force.measured && !i.force.failed && !i.force.error;
+  const isNew = (i) => !i.force.measured && !i.force.failed && !i.force.error;
+  const ready = items.filter(isReady), visible = filtered().filter(selectable);
+  const size = ready.reduce((s, i) => s + i.size, 0), est = ready.reduce((s, i) => s + i.force.estSize, 0);
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="info">${!items.length ? t('sel.hint') : `${t('sel.count', { n: items.length })} · ${ready.length
+    ? `${t('sel.measured', { n: ready.length })}: <span class="num">${bytes(size)} → ~${bytes(est)}</span> · <span class="good num">−${bytes(size - est)}</span>`
+    : `<span class="num">${bytes(items.reduce((s, i) => s + i.size, 0))}</span>`}`}</div>
+    ${visible.some(isNew) ? `<button class="btn sm ghost" id="sel-all">${t('sel.unmeasured')}</button>` : ''}
+    ${visible.some(isReady) ? `<button class="btn sm ghost" id="sel-ready">${t('sel.allMeasured')}</button>` : ''}
+    <button class="btn sm ghost" id="sel-none">${t('common.cancel')}</button>
+    <button class="btn ${ready.length ? '' : 'grad'}" id="sel-go" ${items.length ? '' : 'disabled'}>${I.flask}${t('force.measure')}</button>
+    ${ready.length ? `<button class="btn grad" id="sel-force">${I.shrink}${t('sel.force', { n: ready.length })}</button>` : ''}`;
+  $('#sel-all')?.addEventListener('click', () => { S.selected.clear(); selectAll(visible.filter(isNew)); });
+  $('#sel-ready')?.addEventListener('click', () => { S.selected.clear(); selectAll(visible.filter(isReady)); });
+  $('#sel-force')?.addEventListener('click', async (e) => {
+    if (!confirm(t('sel.forceConfirm', { n: ready.length, size: bytes(size), est: bytes(est), vmaf: S.jobs?.forceVmaf ?? '' }))) return;
+    e.target.closest('button').disabled = true;
+    try {
+      const r = await post('/api/jobs', { items: ready.map((i) => ({ kind: i.kind, id: i.id })), preset: S.preset, force: true });
+      toast(t('toast.added', { n: r.added }), 'good');
+      if (r.readOnly) toast(t('toast.readOnly', { n: r.readOnly }), 'bad');
+      $('#select-btn').click();
+      await pollJobs(); await loadLibrary(); updateGrid();
+    } catch (err) { toast(err.message, 'bad'); updateSelectionBar(); }
+  });
+  $('#sel-none').onclick = () => $('#select-btn').click();
+  $('#sel-go').onclick = async () => {
+    $('#sel-go').disabled = true;
+    try {
+      const r = await post('/api/measure', { ids: items.map((i) => i.id) });
+      toast(t('toast.measuring', { n: r.added }), 'good');
+      $('#select-btn').click();
+      await pollJobs();
+    } catch (e) { toast(e.message, 'bad'); updateSelectionBar(); }
+  };
+}
+
+function updateMeasureNote() {
+  const el = $('#measure-note'); if (!el) return;
+  const now = S.jobs?.measuring || [], n = S.jobs?.measureWaiting || 0;
+  if (S.f.show !== 'force' || (!now.length && !n)) { el.innerHTML = ''; return; }
+  const title = S.lib.items.find((i) => i.key === now[0])?.title;
+  el.innerHTML = `<div class="banner info"><span class="spinner" style="width:14px;height:14px;border-width:2px"></span>
+    <span>${title ? t('force.batchNow', { title: esc(title) }) : t('force.batchPaused')}${n ? ' ' + t('force.batchWaiting', { n }) : ''}</span>
+    ${n ? `<button class="btn sm ghost" id="measure-stop">${t('force.batchStop')}</button>` : ''}</div>`;
+  $('#measure-stop')?.addEventListener('click', async () => {
+    try { await api('/api/measure', { method: 'DELETE' }); await pollJobs(); } catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
 function updateSelectionBar() {
   const bar = $('#selection-bar');
   if (!S.selecting) { bar.hidden = true; return; }
+  if (S.f.show === 'force') { measureBar(bar); return; }
   const items = S.lib.items.filter((i) => S.selected.has(i.key));
   const size = items.reduce((s, i) => s + i.size, 0), est = items.reduce((s, i) => s + i.estSize, 0);
   const secs = items.reduce((s, i) => s + i.estSeconds, 0);
@@ -409,8 +478,7 @@ function updateSelectionBar() {
     <button class="btn sm ghost" id="sel-none">${t('common.cancel')}</button>
     <button class="btn grad" id="sel-go" ${items.length ? '' : 'disabled'}>${I.shrink}${t('common.shrink')}</button>`;
   $('#sel-all').onclick = () => {
-    filtered().filter((i) => i.convertible > 0).forEach((i) => S.selected.add(i.key));
-    $$('#grid .tile').forEach((el) => el.classList.toggle('selected', S.selected.has(el.dataset.key))); updateSelectionBar();
+    selectAll(filtered().filter(selectable));
   };
   $('#sel-none').onclick = () => $('#select-btn').click();
   $('#sel-go').onclick = async () => {
@@ -499,7 +567,7 @@ function forceCard(d) {
   const head = `<b>${t('force.title')}</b><p class="help" style="margin:6px 0 10px">${t('force.intro', { codec: esc(f.codecLabel), mbps: (f.vbr / 1e6).toFixed(0), vmaf: vm })}</p>`;
   if (!d.vmaf) return `<div class="card estimate">${head}<div class="note">${t('force.noVmaf')}</div></div>`;
   if (d.forceMeasuring) {
-    return `<div class="card estimate">${head}<div class="note"><span class="spinner" style="width:12px;height:12px;border-width:2px"></span> ${t('force.measuringLong')}</div></div>`;
+    return `<div class="card estimate">${head}<div class="note"><span class="spinner" style="width:12px;height:12px;border-width:2px"></span> ${t(d.forceWaiting ? 'force.waiting' : 'force.measuringLong')}</div></div>`;
   }
   if (d.forceError) {
     return `<div class="card estimate">${head}<div class="note">${t('force.failed', { msg: esc(d.forceError) })}</div>
@@ -883,6 +951,11 @@ export async function pollJobs() {
   if (seq < pollApplied) return;
   pollApplied = seq;
   S.jobs = J;
+  // A measurement for Shrink anyway started or finished: the tiles show the result.
+  const ms = JSON.stringify([J.measuring, J.measureWaiting]);
+  if (S.measuring !== undefined && S.measuring !== ms)
+    loadLibrary().then(() => { if (S.route === 'library') { updateGrid(); updateSelectionBar(); } }).catch(() => {});
+  S.measuring = ms;
   const run = J.queue.find((j) => j.status === 'running');
   const qc = $('#queue-count'); qc.hidden = !J.queue.length; qc.textContent = J.queue.length;
   const hc = $('#history-count'); hc.hidden = !J.totals.failed; hc.textContent = J.totals.failed;
