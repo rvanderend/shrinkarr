@@ -110,22 +110,59 @@ def writable(folder: str | Path) -> bool:
     return os.access(folder, os.W_OK | os.X_OK)
 
 
-def _keep(kind: str, src: str) -> Path:
-    """Moves the original out of the way (a rename on the same file system: no copying)."""
-    dest = keep_location(kind, src)
-    if dest.exists():
-        dest = dest.with_name(f"{dest.stem}.{int(time.time())}{dest.suffix}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.rename(src, dest)
-    except OSError as e:
-        if e.errno != errno.EXDEV:
-            raise
-        # The root folder is on another mount than this file: keep it next to the file.
-        dest = Path(src).parent / KEEP_DIR / Path(src).name
+def _keep(kind: str, src: str, before) -> Path:
+    """Moves the original out of the way (a rename on the same file system: no copying).
+    `before` is called with the new place just before the rename."""
+    def move(dest: Path) -> Path:
+        if dest.exists():
+            dest = dest.with_name(f"{int(time.time())}.{dest.name}" if len(dest.name.encode()) < 240
+                                  else f"{int(time.time())}{dest.suffix}")
         dest.parent.mkdir(parents=True, exist_ok=True)
+        before(dest)
         os.rename(src, dest)
-    return dest
+        return dest
+    try:
+        return move(keep_location(kind, src))
+    except OSError as e:
+        if e.errno not in (errno.EXDEV, errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        # The root folder is on another mount than this file, or not writable: keep it next to the file.
+        return move(Path(src).parent / KEEP_DIR / Path(src).name)
+
+
+def _stamp(path: str | Path) -> list | None:
+    """Size and time of a file, to recognise it later; None when it isn't there."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return [st.st_size, st.st_mtime]
+
+
+def recover(job: dict) -> dict | None:
+    """Sorts out a replacement that was cut off halfway, from what the job wrote down beforehand (`swap`).
+
+    Returns the job fields when the new file is in place. Otherwise the original is back where it was, the
+    temporary file is gone, and None is returned: the job can start again.
+    """
+    w = json.loads(job["swap"])
+    src, final, tmp, kept = w["src"], w["final"], w["tmp"], w.get("kept")
+    if w.get("new") and not os.path.exists(tmp) and _stamp(final) == w["new"]:
+        if kept and not os.path.exists(kept):
+            kept = None
+        if final != src and not kept and _stamp(src) == w["old"]:
+            os.unlink(src)
+        return {**w["fields"], "kept_path": kept, "kept_until": time.time() + w["keep_days"] * 86400 if kept else None}
+    if kept and _stamp(kept) == w["old"]:
+        if os.path.exists(src):
+            # Sonarr/Radarr put another file in its place. Keep both; the kept one goes when its time is up.
+            log.warning("%s is there again; the original stays in %s", src, kept)
+            db.update_job(job["id"], kept_path=kept, kept_until=time.time() + w["keep_days"] * 86400, orig_path=src)
+        else:
+            os.rename(kept, src)
+            log.info("Put the original back: %s", src)
+    Path(tmp).unlink(missing_ok=True)
+    return None
 
 
 async def update_arr(kind: str, arr_id: int, state: dict | None, final: Path) -> tuple[int | None, list[str]]:
@@ -168,13 +205,15 @@ class Worker:
             f.unlink(missing_ok=True)
         while True:
             try:
+                db.requeue_running()  # nothing runs here: a job whose end could not be stored (disk full)
                 s = db.get_settings()
                 queued = db.q("SELECT * FROM jobs WHERE status='queued' ORDER BY position")
                 # Already replaced when the service stopped: finish those first, whatever the time or the pause.
                 replaced = [j for j in queued if j["stage"] == "update"]
                 if replaced and (job := await asyncio.to_thread(first_reachable, replaced)):
-                    self.state = "running"
-                    await self.process(job)
+                    if job := self._still_queued(job):
+                        self.state = "running"
+                        await self.process(job)
                     continue
                 ready = [j for j in queued if j["stage"] != "update" and eligible(j, s)]
                 if not s["setup_done"]:
@@ -185,8 +224,10 @@ class Worker:
                     self.state = "waiting"
                 elif ready:
                     if job := await asyncio.to_thread(first_reachable, ready):
-                        self.state = "running"
-                        await self.process(job)
+                        # Looking at the storage can take a while (disks that spin up): cancelled or paused since?
+                        if not db.get_settings()["paused"] and (job := self._still_queued(job)):
+                            self.state = "running"
+                            await self.process(job)
                         continue
                     if self.state != "waiting_storage":
                         log.warning("The media storage is not available; the queue waits for it")
@@ -197,8 +238,8 @@ class Worker:
                     self.state = "waiting_auto"  # only automatic jobs, outside their window
                 else:
                     self.state = "idle"
-                    if not queued and db.get_state("window_bypass"):
-                        db.set_state("window_bypass", False)  # "start now" lasts until the queue is empty
+                if self.state in ("idle", "waiting_auto") and db.get_state("window_bypass"):
+                    db.set_state("window_bypass", False)  # "start now" lasts until there is nothing left to start
                 self.wake.clear()
                 try:
                     await asyncio.wait_for(self.wake.wait(), timeout=15)
@@ -207,6 +248,10 @@ class Worker:
             except Exception:  # noqa: BLE001
                 log.exception("Error in the worker loop")
                 await asyncio.sleep(10)
+
+    @staticmethod
+    def _still_queued(job: dict) -> dict | None:
+        return db.one("SELECT * FROM jobs WHERE id=? AND status='queued'", (job["id"],))
 
     def cancel(self, job_id: int):
         if self.current == job_id:
@@ -254,6 +299,10 @@ class Worker:
                 db.update_job(jid, status="failed", stage="failed", message=str(e), log=e.log,
                               finished=time.time())
         except Exception as e:  # noqa: BLE001
+            if self._swapping(jid):  # stopped between the original and the new version: sort that out first
+                log.exception("Job %s stopped while replacing its file", jid)
+                db.update_job(jid, status="queued", stage="update")
+                return
             if self.cancel_requested:  # a VMAF measurement that was stopped
                 db.update_job(jid, status="cancelled", stage="cancelled", finished=time.time())
                 return
@@ -266,9 +315,30 @@ class Worker:
             self.current = None
             self.proc = {}
 
+    @staticmethod
+    def _swapping(jid: int) -> bool:
+        row = db.one("SELECT swap FROM jobs WHERE id=?", (jid,))
+        return bool(row and row["swap"])
+
     async def _resume(self, job: dict):
-        """Finishes a job that was cut off after its file was replaced: only Sonarr/Radarr and Plex are left."""
-        jid, final = job["id"], Path(job["path"])
+        """Finishes a job that was cut off while or after its file was replaced: only Sonarr/Radarr and Plex
+        are left. When the replacement had not happened yet, the job goes back into the queue."""
+        jid = job["id"]
+        if job.get("swap"):
+            try:
+                fields = await asyncio.to_thread(recover, job)
+            except Exception as e:  # noqa: BLE001
+                log.exception("Job %s was cut off while replacing its file, and that could not be sorted out", jid)
+                db.update_job(jid, status="failed", stage="failed", message=f"{type(e).__name__}: {e}", finished=time.time())
+                self.current = None
+                return
+            if not fields:
+                db.update_job(jid, status="queued", stage="", swap=None)
+                self.current = None
+                return
+            db.update_job(jid, stage="update", swap=None, **fields)
+            job = db.one("SELECT * FROM jobs WHERE id=?", (jid,))
+        final = Path(job["path"])
         log.info("Job %s was cut off after replacing %s; finishing it", jid, final)
         db.update_job(jid, status="running", stage="update")
         result = {}
@@ -329,6 +399,9 @@ class Worker:
         p = await media.probe(src)
         if not media.streams(p, "video"):
             raise Skip(tr("no_video"))
+        if len(media.streams(p, "video")) > 1:
+            # Only one is converted, and the first can be a still picture: the film itself would be gone.
+            raise Skip(tr("many_videos", n=len(media.streams(p, "video"))))
         vi = media.video_info(p)
         dts = bool(db.get_settings()["dts_to_eac3"])
         rules = media.audio_rules(db.get_settings())
@@ -377,6 +450,8 @@ class Worker:
         last_write = [0.0]
 
         async def on_progress(pr):
+            if self.cancel_requested:  # cancelled just before this ffmpeg started
+                self.cancel(jid)
             sec, fps, speed, size, frames = media.parse_progress(pr)
             # ffmpeg's time stops at the last packet of a stream that ends early (a subtitle track with one
             # line), while the frames keep counting.
@@ -391,8 +466,10 @@ class Worker:
             db.update_job(jid, progress=frac, fps=fps, speed=speed, eta=eta, cur_size=size)
 
         # 2. Keep closed captions in the video stream as SRT
+        self._check_cancel()
         cc_path, cc_empty = None, False
         if not audio_only and await media.has_captions(src, p):  # a copied video stream keeps its captions
+            self._check_cancel()
             db.update_job(jid, stage="cc", progress=0)
             try:
                 found = await media.extract_cc(src, str(cc), config.WORK_DIR, on_progress, self.proc)
@@ -406,23 +483,38 @@ class Worker:
         # 3. Convert, and check that the whole picture came through
         db.update_job(jid, stage="encode", progress=0, cur_size=0, eta=None)
         hw = encoders.can_hw_decode(enc, vi) and not audio_only
-        started = time.monotonic()
+        fine = False
         while True:
+            self._check_cancel()
+            started = time.monotonic()
             try:
                 res = await media.run_ffmpeg(media.build_cmd(p, src, str(out), enc, q, hw, cc_srt=cc_path,
-                                                             dts=dts, audio_only=audio_only, rules=rules, note=note),
+                                                             dts=dts, audio_only=audio_only, rules=rules, note=note, fine=fine),
                                              on_progress, self.proc)
                 self._check_cancel()
                 enc_seconds = time.monotonic() - started
                 if audio_only:
                     break
                 db.update_job(jid, stage="verify", eta=None)
-                short = await media.missing_frames(src, p, media.parse_progress(res)[4], self.proc)
+                frames, dropped = media.parse_progress(res)[4], int(res.get("drop_frames") or 0)
+                # Frames ffmpeg left out itself, because the frame rate of the file varies. Nothing is wrong
+                # with the file; with finer timing they stay.
+                if dropped > media.frame_slack(vi["fps"], frames):
+                    if fine:
+                        raise RuntimeError(tr("frames", got=frames, want=frames + dropped))
+                    log.info("%s has a variable frame rate (%d frames dropped); again with finer timing", src, dropped)
+                    fine = True
+                    db.update_job(jid, stage="encode", progress=0)
+                    continue
+                short = await media.missing_frames(src, p, frames + dropped, self.proc)
                 self._check_cancel()
                 if not short:
                     break
                 problem = tr("frames", got=short[0], want=short[1])
                 if not hw:
+                    if abs(short[0] * 2 - short[1]) <= media.frame_slack(vi["fps"], short[1]):
+                        # Exactly half: more likely two packets per frame than damage, so no "delete and search again".
+                        raise RuntimeError(problem)
                     raise Damaged(problem)
             except media.FFmpegError as e:
                 self._check_cancel()
@@ -489,8 +581,8 @@ class Worker:
 
         # 6. Replace
         self._check_cancel()
-        st2 = os.stat(src)
-        if (st2.st_size, st2.st_mtime) != (st.st_size, st.st_mtime):
+        old = [st.st_size, st.st_mtime]
+        if _stamp(src) != old:
             raise Skip(tr("changed"))
         folder = Path(src).parent
         stem = Path(src).stem
@@ -511,19 +603,46 @@ class Worker:
             state = await arr.file_state(job["kind"], job["arr_id"], job["file_id"])
         if shutil.disk_usage(folder).free < new_size + 1e9:
             raise RuntimeError(tr("no_space_nas"))
-        tmp = folder / f".{final.stem}.shrinkarr-tmp"
+        tmp = folder / f".{jid}.shrinkarr-tmp"  # short: the name of the film can be as long as a name may be
         keep_days = int(db.get_settings()["keep_days"] or 0)
         kept = None
-        db.update_job(jid, stage="replace", progress=0)
+        msg = tr("smaller", pct=saved_pct) + (tr("plus_vmaf", vmaf=pick["vmaf"], q=q) if force else "") + \
+            (tr("plus_cc") if cc_path else tr("cc_empty") if cc_empty else "") + \
+            (tr("plus_eac3", n=len(plan["convert"])) if plan["convert"] else "") + \
+            (tr("plus_dropped", n=len(plan["dropped"]), list=", ".join(
+                media.track_label(s) for s in plan["dropped"])) if plan["dropped"] else "") + \
+            (tr("plus_renamed", name=final.name) if final.stem != Path(src).stem else "")
+        # Written down before anything changes on the disk, so a restart at any moment can be sorted out.
+        swap = {"src": src, "final": str(final), "tmp": str(tmp), "old": old, "keep_days": keep_days,
+                "fields": {"path": str(final), "orig_path": src, "size_after": new_size, "message": msg,
+                           "video": int(not audio_only)}}
+
+        def note_swap(kept_at: Path | None = None):
+            if kept_at:
+                swap["kept"] = str(kept_at)
+            db.update_job(jid, swap=json.dumps(swap))
+
+        db.update_job(jid, stage="replace", progress=0, swap=json.dumps(swap))
         try:
             await asyncio.to_thread(self._copy, out, tmp, jid, new_size)
             if tmp.stat().st_size != new_size:
                 raise RuntimeError(tr("copy_incomplete"))
             os.chmod(tmp, st.st_mode & 0o777)
+            swap["new"] = _stamp(tmp)
+            note_swap()
+            # Copying a big file takes minutes: look again whether someone is watching, and whether Sonarr or
+            # Radarr put a better version in its place. From here to the rename nothing else runs in between.
+            await self._wait_for_viewers(jid, src)
+            self._check_cancel()
+            if _stamp(src) != old:
+                raise Skip(tr("changed"))
+            if final != Path(src) and final.exists():
+                raise RuntimeError(tr("exists", name=final.name))
             if keep_days > 0:
-                kept = _keep(job["kind"], src)
+                kept = _keep(job["kind"], src, note_swap)
             os.replace(tmp, final)
         except BaseException:
+            back = True
             # Clean up without hiding the real error (the folder may have become read-only, for example).
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
@@ -531,24 +650,25 @@ class Worker:
                 try:
                     os.rename(kept, src)  # put the original back
                 except OSError:
+                    back = False
                     log.error("Could not put the original back: %s is still in %s", src, kept)
+            if back:
+                with suppress(Exception):
+                    db.update_job(jid, swap=None)
             raise
         if final != Path(src) and not kept:
-            os.unlink(src)
+            try:
+                Path(src).unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("Could not remove the original %s: %s", src, e)
         log.info("Replaced: %s (%d -> %d bytes)%s", final, st.st_size, new_size, f"; original kept in {kept}" if kept else "")
         renamed = naming.rename_sidecars(Path(src), final) if final.stem != Path(src).stem else []
 
         # 7. Update Sonarr/Radarr and Plex
-        msg = tr("smaller", pct=saved_pct) + (tr("plus_vmaf", vmaf=pick["vmaf"], q=q) if force else "") + \
-            (tr("plus_cc") if cc_path else tr("cc_empty") if cc_empty else "") + \
-            (tr("plus_eac3", n=len(plan["convert"])) if plan["convert"] else "") + \
-            (tr("plus_dropped", n=len(plan["dropped"]), list=", ".join(
-                media.track_label(s) for s in plan["dropped"])) if plan["dropped"] else "") + \
-            (tr("plus_renamed", name=final.name) if final.stem != Path(src).stem else "")
         # Stored before Sonarr/Radarr get to work, which can take minutes: after a restart in between, the kept
         # original would otherwise be forgotten. See _resume.
-        db.update_job(jid, stage="update", path=str(final), size_after=new_size, message=msg, orig_path=src,
-                      video=int(not audio_only), renamed=json.dumps(renamed) if renamed else None,
+        db.update_job(jid, stage="update", swap=None, **swap["fields"],
+                      renamed=json.dumps(renamed) if renamed else None,
                       kept_path=str(kept) if kept else None,
                       kept_until=time.time() + keep_days * 86400 if kept else None)
         return await self._update_apps(job, state, final, msg)

@@ -83,7 +83,8 @@ async def consider(app: str, arr_id: int, *, file_id: int | None = None, path: s
     if not s["auto_enabled"]:
         return tr("auto_off")
     kind = "movie" if app == "radarr" else "series"
-    await arr.LIB.refresh_item(kind, arr_id)
+    if not await arr.LIB.refresh_item(kind, arr_id):
+        raise RuntimeError(f"{app} could not be read")
     item = arr.LIB.item(kind, arr_id)
     if not item:
         return tr("auto_no_title")
@@ -162,11 +163,16 @@ async def catch_up():
         except Exception:  # noqa: BLE001
             log.exception("Loading the history of %s failed", app)
             continue
+        failed = False
         for imp in imports:
             try:
                 await consider(app, imp["arr_id"], path=imp["path"], via="history")
             except Exception:  # noqa: BLE001
                 log.exception("Import %s not handled", imp)
+                failed = True
+        # Look at them again next time (what is queued already is skipped), but not forever.
+        if failed and datetime.fromisoformat(since) > now - timedelta(days=2):
+            continue
         # Keep some overlap: the webhook and the history can cross each other.
         db.set_state(f"history_{app}", (now - timedelta(minutes=2)).isoformat())
 

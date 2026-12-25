@@ -166,7 +166,8 @@ class Library:
         except Exception:  # noqa: BLE001
             log.warning("Root folders of %s could not be loaded", app)
 
-    async def refresh_item(self, kind: str, item_id: int):
+    async def refresh_item(self, kind: str, item_id: int) -> bool:
+        """Loads one movie or series again. False when Sonarr/Radarr could not tell (offline, an error)."""
         try:
             if kind == "movie":
                 m = await api("radarr", "GET", f"/movie/{item_id}")
@@ -178,8 +179,16 @@ class Library:
             else:
                 s = await api("sonarr", "GET", f"/series/{item_id}")
                 self.series[item_id] = await self._series(s, asyncio.Semaphore(1))
+            return True
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:  # removed from Sonarr/Radarr
+                (self.movies if kind == "movie" else self.series).pop(item_id, None)
+                return True
+            log.warning("Updating %s %s failed: %s", kind, item_id, e)
+            return False
         except Exception:  # noqa: BLE001
             log.exception("Updating %s %s failed", kind, item_id)
+            return False
 
     def _movie(self, m: dict) -> dict | None:
         if not m.get("hasFile") or not m.get("movieFile"):

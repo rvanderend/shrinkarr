@@ -268,6 +268,11 @@ async def count_packets(path: str, index: int, proc_holder: dict | None = None) 
     return int(found[0].get("nb_read_packets") or 0)
 
 
+def frame_slack(fps: float, want: float) -> float:
+    """How many frames may be missing: a cut-off start or a scratch is no reason to refuse a file."""
+    return max(2 * fps, want * 0.002)
+
+
 async def missing_frames(path: str, p: dict, got: int, proc_holder: dict | None = None) -> tuple[int, int] | None:
     """(frames, frames expected) when the new version lacks part of the picture, else None.
 
@@ -281,8 +286,7 @@ async def missing_frames(path: str, p: dict, got: int, proc_holder: dict | None 
     guess = int(nf) if nf.isdigit() and int(nf) else duration_of(p) * vi["fps"]
 
     def slack(want: float) -> float:
-        # A cut-off start or a scratch costs a few frames; that is no reason to refuse a file.
-        return max(2 * vi["fps"], want * 0.002)
+        return frame_slack(vi["fps"], want)
 
     if abs(got - guess) <= slack(guess):
         return None
@@ -538,8 +542,10 @@ def disposition(s: dict, default: bool = False) -> str:
 
 def build_cmd(p: dict, src: str, dst: str, enc: dict, quality: int, hw: bool, *, ss: float | None = None,
               t: float | None = None, video_only: bool = False, cc_srt: str | None = None,
-              dts: bool = False, audio_only: bool = False, rules: dict | None = None, note: str = "") -> list[str]:
-    """ffmpeg command for a conversion. `dts` also converts DTS tracks to E-AC3; `audio_only` copies the
+              dts: bool = False, audio_only: bool = False, rules: dict | None = None, note: str = "",
+              fine: bool = False) -> list[str]:
+    """ffmpeg command for a conversion. `fine` times the frames in milliseconds instead of steps of one frame,
+    which makes ffmpeg drop frames when the frame rate varies. `dts` also converts DTS tracks to E-AC3; `audio_only` copies the
     video and only converts those. `rules` leaves out audio tracks in unwanted languages. `note` goes into
     the SHRINKARR tag after the quality value (the VMAF of a forced job)."""
     vi = video_info(p)
@@ -572,6 +578,8 @@ def build_cmd(p: dict, src: str, dst: str, enc: dict, quality: int, hw: bool, *,
     v = vi["stream"]
     if not audio_only:
         cmd += encoders.encode_args(enc, vi, hw, quality)
+        if fine:
+            cmd += ["-fps_mode", "vfr", "-enc_time_base", "1:1000"]
         for opt, key in (("-color_primaries", "color_primaries"), ("-color_trc", "color_transfer"),
                          ("-colorspace", "color_space")):
             val = v.get(key)

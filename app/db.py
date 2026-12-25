@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS samples (
 """
 
 
+# Jobs that were running when the service stopped go back into the queue. With stage 'update' the file was
+# (perhaps) already replaced: the worker finishes those first.
+REQUEUE = ("UPDATE jobs SET status='queued', progress=0, "
+           "stage=CASE WHEN stage='update' OR swap IS NOT NULL THEN 'update' ELSE '' END WHERE status='running'")
+
+
+def requeue_running():
+    if one("SELECT 1 FROM jobs WHERE status='running'"):
+        exec(REQUEUE)
+
+
 def conn() -> sqlite3.Connection:
     global _conn
     if _conn is None:
@@ -82,9 +93,10 @@ def conn() -> sqlite3.Connection:
             _conn.execute("ALTER TABLE jobs ADD COLUMN not_before REAL")
         # force: re-encode video that is already efficient, to a VMAF target. video: 1 if the video was
         # re-encoded, 0 if only the audio was converted (NULL for jobs from before this column).
+        # swap: what replacing the file is about to do (JSON), from the copy until it is done; see worker._recover.
         # hidden: removed from the history list, but still needed for the totals and the kept original.
         for col in ("kept_path TEXT", "kept_until REAL", "orig_path TEXT", "renamed TEXT",
-                    "force INTEGER NOT NULL DEFAULT 0", "video INTEGER", "hidden INTEGER NOT NULL DEFAULT 0"):
+                    "swap TEXT", "force INTEGER NOT NULL DEFAULT 0", "video INTEGER", "hidden INTEGER NOT NULL DEFAULT 0"):
             if col.split()[0] not in cols:
                 _conn.execute(f"ALTER TABLE jobs ADD COLUMN {col}")
         scols = {r[1] for r in _conn.execute("PRAGMA table_info(samples)")}
@@ -95,10 +107,7 @@ def conn() -> sqlite3.Connection:
             _conn.execute("ALTER TABLE observations ADD COLUMN encoder TEXT NOT NULL DEFAULT 'qsv'")
         _migrate(_conn)
         _backfill_outcomes(_conn)
-        # Jobs that were running when the service stopped go back into the queue. With stage 'update' the file
-        # was already replaced: the worker only finishes those.
-        _conn.execute("UPDATE jobs SET status='queued', progress=0, "
-                      "stage=CASE WHEN stage='update' THEN stage ELSE '' END WHERE status='running'")
+        _conn.execute(REQUEUE)
     return _conn
 
 

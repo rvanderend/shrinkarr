@@ -629,7 +629,7 @@ async def job_detail(job_id: int):
 
 @app.delete("/api/jobs/{job_id}")
 async def job_cancel(job_id: int):
-    j = db.one("SELECT status, stage, kept_path FROM jobs WHERE id=?", (job_id,))
+    j = db.one("SELECT status, stage, kept_path, swap FROM jobs WHERE id=?", (job_id,))
     if not j:
         raise HTTPException(404)
     if j["status"] == "running":
@@ -638,7 +638,7 @@ async def job_cancel(job_id: int):
         raise HTTPException(409, "already replaced")  # cut off by a restart; the worker finishes it
     elif j["status"] == "queued":
         db.update_job(job_id, status="cancelled", stage="cancelled", finished=time.time())
-    elif j["status"] == "done" or j["kept_path"]:
+    elif j["status"] == "done" or j["kept_path"] or j["swap"]:
         # The totals, the kept original and "encoded by Shrinkarr itself" depend on it: only off the list.
         db.update_job(job_id, hidden=1)
     else:
@@ -654,10 +654,28 @@ async def job_retry(job_id: int):
     if db.active_job_for(j["kind"], j["file_id"]):
         raise HTTPException(409, "queued")
     pos = (db.one("SELECT MAX(position) AS p FROM jobs")["p"] or 0) + 1
-    db.update_job(job_id, status="queued", stage="", progress=0, message="", log="", position=pos,
+    db.update_job(job_id, status="queued", stage="update" if j["swap"] else "", progress=0, message="", log="", position=pos,
                   finished=None, started=None, size_after=None, source="manual", not_before=None)
     WORKER.wake.set()
     return {"ok": True}
+
+
+async def _moved_to(j: dict) -> Path | None:
+    """The file that Sonarr/Radarr have now for a job whose new version is not at its path any more: it got
+    another name there. An error when it is another version, or when they can't tell."""
+    app_name, kind = ("radarr", "movie") if j["kind"] == "movie" else ("sonarr", "series")
+    if not arr.configured(app_name):
+        return None
+    if not await arr.LIB.refresh_item(kind, j["arr_id"]):
+        raise HTTPException(503, tr("undo_unknown", app=app_name.capitalize()))
+    files = [f for f in (arr.LIB.item(kind, j["arr_id"]) or {}).get("files", [])
+             if kind == "movie" or f["fileId"] == j["file_id"] or f["label"] == j["subtitle"]]
+    here = [Path(f["path"]) for f in files if os.path.exists(f["path"])]
+    if not here:
+        return None
+    if len(here) > 1 or here[0].stat().st_size != j["size_after"]:
+        raise HTTPException(409, tr("undo_newer", path=j["kept_path"]))
+    return here[0]
 
 
 @app.post("/api/jobs/{job_id}/undo")
@@ -668,6 +686,8 @@ async def job_undo(job_id: int):
     if not j or j["status"] != "done" or not j["kept_path"] or not j["orig_path"]:
         raise HTTPException(400, "cannot undo")
     kept, orig, new = Path(j["kept_path"]), Path(j["orig_path"]), Path(j["path"])
+    if kept.exists() and not new.exists():
+        new = await _moved_to(j) or new
     if not kept.exists():
         if not storage_ok(str(kept)):
             raise HTTPException(503, tr("kept_offline"))
@@ -818,7 +838,7 @@ async def job_top(job_id: int):
 
 @app.post("/api/jobs/clear")
 async def jobs_clear():
-    db.exec("DELETE FROM jobs WHERE status IN ('cancelled','skipped','failed') AND kept_path IS NULL")
+    db.exec("DELETE FROM jobs WHERE status IN ('cancelled','skipped','failed') AND kept_path IS NULL AND swap IS NULL")
     return {"ok": True}
 
 
