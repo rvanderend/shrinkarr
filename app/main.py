@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import arr, auth, auto, config, db, encoders, gpu, media, rename
+from . import arr, auth, auto, broken, config, db, encoders, gpu, media, recheck, rename
 from .i18n import tr
 from .worker import WORKER, in_window, storage_ok, writable
 
@@ -40,7 +40,8 @@ async def lifespan(_app):
     db.conn()
     auto.hook_token()
     tasks = [asyncio.create_task(_refresh_loop()), asyncio.create_task(WORKER.run()),
-             asyncio.create_task(auto.loop()), asyncio.create_task(encoders.detect())]
+             asyncio.create_task(auto.loop()), asyncio.create_task(broken.loop()), asyncio.create_task(encoders.detect())]
+    recheck.resume()
     yield
     for t in tasks:
         t.cancel()
@@ -334,9 +335,10 @@ async def item_detail(kind: str, item_id: int, preset: str | None = None):
         raise HTTPException(404, "not found")
     model, outcomes, ours = await _model(), db.outcomes(), db.reencoded()
     s = _summary(it, preset, model, _active_jobs(), _saved_by_item(), outcomes, ours)
-    s["files"] = s.pop("_files")
+    s["files"], marks = s.pop("_files"), broken.marks()
     for f in s["files"]:
         f["force"] = _force_view(f, model, ours, outcomes)
+        f["broken"] = marks.get((f["kind"], f["fileId"]))
     s["vmaf"] = bool(await media.vmaf_ffmpeg())
     s["forceVmaf"] = db.get_settings()["force_vmaf"]
     key = f"{s['kind']}:{item_id}"
@@ -790,6 +792,138 @@ async def rename_apply(body: RenameIds):
         raise HTTPException(409, "busy")
     rename.STATE["busy"] = True
     asyncio.create_task(rename.apply(body.ids))
+    return {"ok": True}
+
+
+class BrokenReq(BaseModel):
+    kind: str             # movie | series
+    id: int
+    fileIds: list[int]
+
+
+async def _mark(j: dict | None, f: dict, title: str) -> None:
+    """Marks a file as broken and has a new copy downloaded, or puts its original back when that was kept."""
+    if db.active_job_for(f["kind"], f["fileId"]):
+        raise HTTPException(409, tr("broken_busy"))
+    try:
+        if j:
+            state, _ = await recheck.repair(j, json.loads(j["check_result"] or "{}"), wait=False)
+            db.update_job(j["id"], checked=time.time(),
+                          check_result=json.dumps({**json.loads(j["check_result"] or "{}"), "state": state}))
+        else:
+            await broken.mark(f["kind"], f["arrId"], f["path"], title, f["label"] if f["kind"] == "episode" else f["quality"], wait=False)
+    except (RuntimeError, httpx.HTTPError) as e:
+        raise HTTPException(409, str(e) or type(e).__name__) from e
+
+
+@app.get("/api/broken")
+async def broken_list():
+    """The files marked as broken, and how far the new copy is."""
+    return {"items": db.q("SELECT * FROM broken ORDER BY state='replaced', updated DESC LIMIT 200")}
+
+
+@app.post("/api/broken")
+async def broken_mark(req: BrokenReq):
+    """Marks files as broken. They stay until a new copy is in."""
+    it = arr.LIB.item(req.kind, req.id)
+    files = [f for f in (it or {}).get("files", []) if f["fileId"] in req.fileIds]
+    if not files:
+        raise HTTPException(404, "not found")
+    title = f"{it['title']} ({it['year']})" if it["kind"] == "movie" and it.get("year") else it["title"]
+    for f in files:
+        j = db.one("SELECT * FROM jobs WHERE kind=? AND arr_id=? AND path=? AND status='done' ORDER BY id DESC LIMIT 1",
+                   (f["kind"], req.id, f["path"]))
+        await _mark(j, {**f, "arrId": req.id}, title)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/broken")
+async def job_broken(job_id: int):
+    """Marks the converted file of a job as broken."""
+    j = db.one("SELECT * FROM jobs WHERE id=? AND status='done'", (job_id,))
+    if not j:
+        raise HTTPException(404)
+    await _mark(j, {"kind": j["kind"], "fileId": j["file_id"]}, j["title"])
+    return {"ok": True}
+
+
+def _broken(broken_id: int) -> dict:
+    b = db.one("SELECT * FROM broken WHERE id=?", (broken_id,))
+    if not b:
+        raise HTTPException(404)
+    return b
+
+
+@app.post("/api/broken/{broken_id}/search")
+async def broken_search(broken_id: int):
+    b = _broken(broken_id)
+    if b["state"] not in ("marked", "none"):
+        raise HTTPException(409, tr("broken_busy"))
+    if len(json.loads(b["tried"] or "[]")) >= broken.MAX_TRIES:
+        db.exec("UPDATE broken SET tried=? WHERE id=?", (json.dumps(json.loads(b["tried"])[1:]), broken_id))
+        b = _broken(broken_id)
+    broken.search_soon(b)
+    return {"ok": True}
+
+
+@app.delete("/api/broken/{broken_id}")
+async def broken_unmark(broken_id: int):
+    """Not broken after all, or off the list. A download that is running has to be stopped in Sonarr/Radarr."""
+    b = _broken(broken_id)
+    if b["state"] in ("search", "download"):
+        raise HTTPException(409, tr("broken_running", app="Radarr" if b["kind"] == "movie" else "Sonarr"))
+    broken.unmark(b)
+    if b["job_id"] and b["state"] != "replaced":
+        j = db.one("SELECT check_result FROM jobs WHERE id=?", (b["job_id"],))
+        if j and j["check_result"]:
+            db.update_job(b["job_id"], check_result=json.dumps({**json.loads(j["check_result"]), "state": "ok"}))
+    return {"ok": True}
+
+
+class RecheckReq(BaseModel):
+    repair: bool = True   # repair a damaged file right away, before the next one is checked
+
+
+@app.get("/api/recheck")
+async def recheck_get():
+    """The check of files converted before the frames were counted: how far it is and what it found."""
+    return recheck.overview()
+
+
+@app.post("/api/recheck")
+async def recheck_start(req: RecheckReq):
+    recheck.start(req.repair)
+    return recheck.overview()
+
+
+@app.delete("/api/recheck")
+async def recheck_stop():
+    recheck.stop()
+    return recheck.overview()
+
+
+def _found(job_id: int, *states: str) -> tuple[dict, dict]:
+    j = db.one("SELECT * FROM jobs WHERE id=? AND status='done' AND check_result IS NOT NULL", (job_id,))
+    res = json.loads(j["check_result"]) if j else {}
+    if res.get("state") not in states:
+        raise HTTPException(400, "nothing to repair")
+    return j, res
+
+
+@app.post("/api/recheck/{job_id}/repair")
+async def recheck_repair(job_id: int):
+    j, res = _found(job_id, "damaged", "doubt")
+    res = await recheck.fix(j, res, wait=False)
+    if res.get("error"):
+        raise HTTPException(409, res["error"])
+    return {"ok": True}
+
+
+@app.post("/api/recheck/{job_id}/ok")
+async def recheck_ok(job_id: int):
+    """Looked at it: nothing wrong with the file."""
+    _, res = _found(job_id, "damaged", "doubt", "unreadable")
+    db.update_job(job_id, check_result=json.dumps({**res, "state": "ok"}))
     return {"ok": True}
 
 
