@@ -380,7 +380,7 @@ class ShrinkarrCard extends HTMLElement {
     const throttle = (G.throttle || []).filter((r) => r !== 'status');
     const power = throttle.filter((r) => /^pl\d/.test(r)).map((r) => r.toUpperCase());
     const hot = throttle.some((r) => /thermal|prochot/.test(r));
-    const limited = hot ? this._t('hot') : power.length ? this._t('power', { r: power.join(', ') }) : throttle.length ? throttle.join(', ').toUpperCase() : '';
+    const limited = hot ? this._t('hot') : power.length ? this._t('power', { r: power.join(', ') }) : throttle.length ? esc(throttle.join(', ').toUpperCase()) : '';
     const engines = Object.entries(G.engines || {});
     return `<ha-card style="--k: ${BLUE}">
       <div class="hd link" data-act="open"><div class="ic"><ha-icon icon="mdi:expansion-card-variant"></ha-icon></div>

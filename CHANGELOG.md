@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Home Assistant card: the reason the graphics card is limited is escaped too, like every other text from the server.
+
 ## 1.0.11
 
 - **A picture that stops halfway is noticed:** ffmpeg goes on after decoding errors and still reports success, and only the duration was checked, which is right as long as the sound is complete. So a damaged file could be replaced by one with most of its picture missing. Now the number of frames is checked too. When some are missing after hardware decoding, the conversion is tried again with software decoding; if they are still missing, the job fails as *damaged* and the original stays.
