@@ -179,6 +179,12 @@ async def catch_up():
 
 # --- kept originals ------------------------------------------------------------------
 
+# Still needed when its time is up: the check of earlier conversions found something, or has yet to look at it.
+KEEP_LONGER = (" AND COALESCE(json_extract(check_result, '$.state'), '') NOT IN ('damaged', 'doubt', 'unreadable')"
+               " AND NOT (status='done' AND checked IS NULL AND COALESCE(video, 1)=1"
+               " AND EXISTS (SELECT 1 FROM settings WHERE key='_recheck_on' AND value='true'))")
+
+
 def clean_kept(everything: bool = False, job_id: int | None = None) -> int:
     """Deletes kept originals whose time is up (or all of them, or one), and folders that become empty.
     One that can't be deleted now (storage offline, no permission) stays on the list for the next time."""
@@ -187,7 +193,8 @@ def clean_kept(everything: bool = False, job_id: int | None = None) -> int:
         jobs = db.q("SELECT id, kept_path FROM jobs WHERE kept_path IS NOT NULL AND id = ?", (job_id,))
     else:
         until = float("inf") if everything else time.time()
-        jobs = db.q("SELECT id, kept_path FROM jobs WHERE kept_path IS NOT NULL AND kept_until < ?", (until,))
+        jobs = db.q("SELECT id, kept_path FROM jobs WHERE kept_path IS NOT NULL AND kept_until < ?"
+                    + ("" if everything else KEEP_LONGER), (until,))
     removed = 0
     for j in jobs:
         p = Path(j["kept_path"])

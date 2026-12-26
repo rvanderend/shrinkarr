@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import arr, auth, auto, config, db, encoders, gpu, media, rename
+from . import arr, auth, auto, config, db, encoders, gpu, media, recheck, rename
 from .i18n import tr
 from .worker import WORKER, in_window, storage_ok, writable
 
@@ -41,6 +41,7 @@ async def lifespan(_app):
     auto.hook_token()
     tasks = [asyncio.create_task(_refresh_loop()), asyncio.create_task(WORKER.run()),
              asyncio.create_task(auto.loop()), asyncio.create_task(encoders.detect())]
+    recheck.resume()
     yield
     for t in tasks:
         t.cancel()
@@ -790,6 +791,53 @@ async def rename_apply(body: RenameIds):
         raise HTTPException(409, "busy")
     rename.STATE["busy"] = True
     asyncio.create_task(rename.apply(body.ids))
+    return {"ok": True}
+
+
+class RecheckReq(BaseModel):
+    repair: bool = True   # repair a damaged file right away, before the next one is checked
+
+
+@app.get("/api/recheck")
+async def recheck_get():
+    """The check of files converted before the frames were counted: how far it is and what it found."""
+    return recheck.overview()
+
+
+@app.post("/api/recheck")
+async def recheck_start(req: RecheckReq):
+    recheck.start(req.repair)
+    return recheck.overview()
+
+
+@app.delete("/api/recheck")
+async def recheck_stop():
+    recheck.stop()
+    return recheck.overview()
+
+
+def _found(job_id: int, *states: str) -> tuple[dict, dict]:
+    j = db.one("SELECT * FROM jobs WHERE id=? AND status='done' AND check_result IS NOT NULL", (job_id,))
+    res = json.loads(j["check_result"]) if j else {}
+    if res.get("state") not in states:
+        raise HTTPException(400, "nothing to repair")
+    return j, res
+
+
+@app.post("/api/recheck/{job_id}/repair")
+async def recheck_repair(job_id: int):
+    j, res = _found(job_id, "damaged", "doubt")
+    res = await recheck.fix(j, res)
+    if res.get("error"):
+        raise HTTPException(409, res["error"])
+    return {"ok": True}
+
+
+@app.post("/api/recheck/{job_id}/ok")
+async def recheck_ok(job_id: int):
+    """Looked at it: nothing wrong with the file."""
+    _, res = _found(job_id, "damaged", "doubt", "unreadable")
+    db.update_job(job_id, check_result=json.dumps({**res, "state": "ok"}))
     return {"ok": True}
 
 

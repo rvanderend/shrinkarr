@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Check earlier conversions for missing picture:** 1.0.11 no longer lets a damaged source end up as a file with part of its picture missing, but files converted before that were never looked at again. *Settings → Encoding* now checks them, one at a time and only while nothing is being converted. The index of a file (a tenth of a second) is enough for nearly all of them, only the ones that stand out are read completely. A damaged file is repaired right away if you want: the kept original goes back and is converted again, or without one Sonarr/Radarr put the release on the blocklist, delete the file and search again. Only then the next file follows. Each one is reported in the list and as a notification. Less than 15 missing seconds, or sound that goes on for minutes after the picture, can come from the source: those are only shown, with a button to repair them. A kept original is not deleted while its converted file still has to be checked or looks damaged.
+
 ## 1.0.12
 
 - **A worker for the 3D office** of [Media Server Dashboard Extended](https://github.com/freelancer381/media-server-dashboard-extended): `/api/office` says what Shrinkarr is doing, and `flexcrew/` has the worker with a press on its desk. See the README.

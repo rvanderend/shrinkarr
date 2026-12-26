@@ -95,7 +95,10 @@ def conn() -> sqlite3.Connection:
         # re-encoded, 0 if only the audio was converted (NULL for jobs from before this column).
         # swap: what replacing the file is about to do (JSON), from the copy until it is done; see worker._recover.
         # hidden: removed from the history list, but still needed for the totals and the kept original.
+        # checked, check_result: when the picture of the converted file was checked for holes, and what that
+        # found (JSON); see recheck.
         for col in ("kept_path TEXT", "kept_until REAL", "orig_path TEXT", "renamed TEXT",
+                    "checked REAL", "check_result TEXT",
                     "swap TEXT", "force INTEGER NOT NULL DEFAULT 0", "video INTEGER", "hidden INTEGER NOT NULL DEFAULT 0"):
             if col.split()[0] not in cols:
                 _conn.execute(f"ALTER TABLE jobs ADD COLUMN {col}")

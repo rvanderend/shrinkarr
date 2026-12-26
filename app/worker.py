@@ -626,7 +626,9 @@ class Worker:
         # Written down before anything changes on the disk, so a restart at any moment can be sorted out.
         swap = {"src": src, "final": str(final), "tmp": str(tmp), "old": old, "keep_days": keep_days,
                 "fields": {"path": str(final), "orig_path": src, "size_after": new_size, "message": msg,
-                           "video": int(not audio_only)}}
+                           "video": int(not audio_only),
+                           # The frames were counted above: nothing left for the check of earlier conversions.
+                           "checked": time.time(), "check_result": None}}
 
         def note_swap(kept_at: Path | None = None):
             if kept_at:
