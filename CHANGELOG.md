@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.11
 
 - **A picture that stops halfway is noticed:** ffmpeg goes on after decoding errors and still reports success, and only the duration was checked, which is right as long as the sound is complete. So a damaged file could be replaced by one with most of its picture missing. Now the number of frames is checked too. When some are missing after hardware decoding, the conversion is tried again with software decoding; if they are still missing, the job fails as *damaged* and the original stays.
 - **Closed captions are really kept:** they were never recognised, so the step that saves them as an SRT track never ran and they disappeared with the old video stream. Captions without any text no longer stand in the way of a conversion, and *Cancel* and the check for a hanging ffmpeg now work during this step too.
@@ -17,7 +17,7 @@
 - **Undo** finds a converted file that Radarr or Sonarr gave another name, and refuses when there is another version under another name.
 - Very long file names no longer fail at the end; originals are kept next to the file when the root folder is read-only; imports are tried again when Sonarr or Radarr didn't answer; *Start now* ends when only automatic jobs are waiting.
 - **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome. A conversion waits for the measurement that is running and then goes first (before, both could run at the same time and run out of memory on a small machine), *Stop* drops the ones still waiting, and nothing is converted by itself.
-- **Shrink anyway for several movies:** in the same selection, *Shrink anyway* queues the movies whose measurement reached the target with enough gain, after a confirm with the total size before and after. Movies without a measurement are left out. Before, every movie had to be opened to measure and to queue it.
+- **Shrink anyway for several movies:** in the same selection, *Shrink anyway* queues the movies whose measurement reached the target with enough gain, after a confirm with the total size before and after. Movies without a measurement are left out. Before, every movie had to be opened to measure and to queue it. Both by svdtoorren. (#23, #24)
 
 Security:
 

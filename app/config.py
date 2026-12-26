@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-VERSION = "1.0.10"
+VERSION = "1.0.11"
 REPO = "rvanderend/shrinkarr"
 
 
