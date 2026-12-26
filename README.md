@@ -189,7 +189,7 @@ A running conversion starts again after the restart; pause the queue first if yo
 
 ## Security
 
-Shrinkarr has an optional login (one user, scrypt-hashed password, signed session cookie). Without it, anyone on your network can use it, so either turn it on or put it behind a reverse proxy with its own login (Authelia, Authentik). The webhook endpoint is protected by its own token and stays reachable for Sonarr/Radarr either way. Other tools (Home Assistant, scripts) use the API key from Settings → Login in the `X-Api-Key` header; `/api/stats` has a summary for dashboards. API keys and tokens are stored in the database in the container and are only shown masked in the UI.
+Shrinkarr has an optional login (one user, scrypt-hashed password, signed session cookie). Without it, anyone on your network can use it, so either turn it on or put it behind a reverse proxy with its own login (Authelia, Authentik). The webhook endpoint is protected by its own token and stays reachable for Sonarr/Radarr either way. Other tools (Home Assistant, scripts) use the API key from Settings → Login in the `X-Api-Key` header; `/api/stats` has a summary for dashboards. `/api/office` says what it is doing, for a worker in the 3D office of [Media Server Dashboard Extended](https://github.com/freelancer381/media-server-dashboard-extended). The worker itself is in `flexcrew/`; copy that folder to `flexcrew/shrinkarr` in the dashboard's data folder. API keys and tokens are stored in the database in the container and are only shown masked in the UI.
 
 ## Development
 
@@ -202,6 +202,7 @@ app/arr.py         Sonarr, Radarr, Plex and path mapping
 app/auto.py        webhooks, history catch-up, daily summary
 app/gpu.py         live GPU information (sysfs, fdinfo, vainfo, nvidia-smi)
 app/static/        web UI: vanilla JS modules, no build step (i18n.js holds the texts)
+flexcrew/          Worker for the 3D office of Media Server Dashboard Extended
 custom_components/ Home Assistant integration and card (shrinkarr-card.js, no build step)
 install/           install.sh (Debian/Ubuntu) and proxmox.sh (LXC)
 ```

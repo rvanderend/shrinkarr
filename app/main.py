@@ -3,11 +3,13 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -880,10 +882,14 @@ async def settings_put(values: dict):
 _health: dict = {"t": 0}
 
 
-@app.get("/api/status")
-async def status():
+async def _check_health():
     if time.time() - _health["t"] > 60:
         _health.update(await arr.health(), t=time.time())
+
+
+@app.get("/api/status")
+async def status():
+    await _check_health()
 
     def disk(p):
         try:
@@ -903,6 +909,57 @@ async def status():
         "disk": {"media": media_disk, "work": disk(config.WORK_DIR)},
         "learned": len(db.observations(enc["encoder"])),
         "hooks": {"sonarr": db.get_state("hook_sonarr"), "radarr": db.get_state("hook_radarr")},
+    }
+
+
+OFFICE_STAGES = {"measure": "Measuring", "analyze": "Analysing", "cc": "Reading the captions of", "encode": "Converting",
+                 "encode_sw": "Converting", "verify": "Checking", "replace": "Replacing", "update": "Updating",
+                 "wait_plex": "Waiting for Plex to see"}
+
+
+def _office_title(j: dict) -> str:
+    """"Dune (2021)" for a movie (its subtitle is the quality), "Severance S02E01" for an episode."""
+    sub = (j["subtitle"] or "").strip()
+    return f"{j['title']} {sub}" if re.match(r"S\d+E\d+", sub) else j["title"]
+
+
+def _office_event(j: dict) -> dict:
+    title, before, after = _office_title(j), j["size_before"] or 0, j["size_after"] or 0
+    size = lambda n: f"{n / 1024 ** 3:.1f} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB"
+    why = f" ({j['message']})" if j["message"] else ""
+    kind, level, text = {
+        "running": ("info", "info", f"started converting {title}"),
+        "done": ("shrink", "success", f"shrank {title}" + (f": {size(before)} → {size(after)} (−{round((1 - after / before) * 100)}%)" if before and after else "")),
+        "failed": ("error", "error", f"could not convert {title}{why}"),
+        "skipped": ("info", "info", f"left {title} as it was{why}"),
+    }[j["status"]]
+    return {"id": f"{j['id']}-{j['status']}-{int(j['t'] or 0)}", "kind": kind, "level": level, "text": text}
+
+
+@app.get("/api/office")
+async def office():
+    """What Shrinkarr is doing, for its worker in the office of Media Server Dashboard Extended
+    (the format is in its docs/flexcrew.md). Always in English, like the office."""
+    await _check_health()
+    run = db.one("SELECT title, subtitle, stage, progress FROM jobs WHERE status='running'")
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    count = lambda where, *a: db.one(f"SELECT COUNT(*) AS n FROM jobs WHERE {where}", a)["n"]
+    problems = [f"Can't reach {n.title()}" for n in ("sonarr", "radarr") if _health.get(n) is False]
+    if arr.LIB.error:
+        problems.append(f"Library not loaded: {arr.LIB.error}")
+    if db.get_settings()["paused"]:
+        problems.append("Conversions are paused")
+    if failed := count("status='failed'"):
+        problems.append(f"{failed} failed conversion(s)")
+    stage = (run["stage"] or "analyze") if run else ""
+    return {
+        "office": 1, "version": config.VERSION,
+        "task": f"{OFFICE_STAGES.get(stage, 'Converting')} {_office_title(run)}" if run else None,
+        "stage": stage, "pct": round((run["progress"] or 0) * 100) if stage.startswith("encode") else None,
+        "today": count("status='done' AND finished >= ?", midnight), "problems": problems,
+        "events": [_office_event(j) for j in db.q(
+            "SELECT id, title, subtitle, status, message, size_before, size_after, COALESCE(finished, started) AS t FROM jobs "
+            "WHERE status IN ('running', 'done', 'failed', 'skipped') ORDER BY t DESC LIMIT 20")],
     }
 
 

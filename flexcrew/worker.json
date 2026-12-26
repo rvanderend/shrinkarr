@@ -1,0 +1,20 @@
+{
+  "name": "Shrinkarr",
+  "port": 8080,
+  "key_hint": "Settings → Login; only needed with its login on",
+  "look": {
+    "color": "#6d4ae0",
+    "trim": "#9b7dff",
+    "pants": "#2c2c3a",
+    "hair": "#1f1a17",
+    "style": "curly",
+    "skin": "#d9a77f",
+    "extra": "glasses",
+    "eye": "#3b2a1a",
+    "quips": [
+      "Library already lean ✓",
+      "Nothing left to shrink",
+      "Waiting for the night shift 🌙"
+    ]
+  }
+}
