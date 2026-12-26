@@ -540,6 +540,11 @@ function fileDetails(f) {
   </dl>`;
 }
 
+const BROKEN_CLS = { marked: 'bad', none: 'bad', search: 'accent', download: 'accent', replaced: 'good' };
+const brokenBadge = (state) => (state ? `<span class="badge ${BROKEN_CLS[state] || ''}">${t('broken.s.' + state)}</span>` : '');
+// Marking a file as broken, in the detail panel.
+const brokenBtn = (f) => (f.broken ? brokenBadge(f.broken) : f.job ? '' : `<button class="btn sm ghost" data-broken="${f.fileId}">${t('broken.mark')}</button>`);
+
 const outcomeBadge = (o) => (o ? `<span class="badge ${o.result === 'damaged' ? 'bad' : 'warn'}">${t(o.result === 'damaged' ? 'tile.damaged' : 'tile.noGain')}</span>` : '');
 
 // Nothing to convert because of earlier attempts: say why, and keep the presets (another one may gain enough).
@@ -623,7 +628,7 @@ function renderDetail() {
   let filesHtml;
   if (!isSeries) {
     const f = d.files[0];
-    filesHtml = `<div class="section-title">${t('detail.file')} ${jobBadge(f.job)}</div><div class="card">${fileDetails(f)}</div>`;
+    filesHtml = `<div class="section-title">${t('detail.file')} ${jobBadge(f.job)}</div><div class="card">${fileDetails(f)}<div style="margin-top:10px">${brokenBtn(f)}</div></div>`;
   } else {
     const seasons = new Map();
     d.files.forEach((f) => { const k = f.season ?? 0; if (!seasons.has(k)) seasons.set(k, []); seasons.get(k).push(f); });
@@ -642,7 +647,7 @@ function renderDetail() {
             <label class="file">
               <input type="checkbox" class="cb" data-file="${f.fileId}" ${sel.has(f.fileId) ? 'checked' : ''} ${f.convertible && !f.job ? '' : 'disabled'}>
               <div style="min-width:0"><div class="name">${esc(f.label)}</div>
-                <div class="det"><span class="badge ${f.convertible || f.outcome ? '' : 'good'}">${esc(f.codecLabel)}</span>${esc(f.bucket)} ${jobBadge(f.job)}${f.job ? '' : outcomeBadge(f.outcome)}</div></div>
+                <div class="det"><span class="badge ${f.convertible || f.outcome ? '' : 'good'}">${esc(f.codecLabel)}</span>${esc(f.bucket)} ${jobBadge(f.job)}${f.job ? '' : outcomeBadge(f.outcome)} ${brokenBtn(f)}</div></div>
               <div class="sz num">${bytes(f.size)}${f.convertible ? `<br><span class="est">~${bytes(f.estSize)}</span>` : ''}</div>
             </label>`).join('')}</div>
         </details>`;
@@ -739,6 +744,14 @@ function renderDetail() {
   });
   $$('#drawer input[data-file]').forEach((cb) => cb.addEventListener('change', () => {
     const id = +cb.dataset.file; if (cb.checked) sel.add(id); else sel.delete(id); renderDetailKeepScroll();
+  }));
+  $$('#drawer [data-broken]').forEach((b) => b.addEventListener('click', async (e) => {
+    e.preventDefault();  // the row is a label with a checkbox
+    const f = d.files.find((x) => String(x.fileId) === b.dataset.broken);
+    if (!confirm(t('broken.confirm', { title: d.kind === 'series' ? `${d.title} ${f.label}` : d.title }))) return;
+    b.disabled = true;
+    try { await post('/api/broken', { kind: d.kind, id: d.id, fileIds: [f.fileId] }); toast(t('broken.marked'), 'good'); } catch (err) { toast(err.message, 'bad'); }
+    openDetail(d.kind, d.id, d.preset);
   }));
   $$('#drawer input[data-season]').forEach((cb) => cb.addEventListener('change', () => {
     const s = +cb.dataset.season;
@@ -880,10 +893,11 @@ async function renderHistory() {
 }
 function drawHistory() {
   const root = $('#h-root'); if (!root || !S.jobs) return;
-  const J = S.jobs, sig = JSON.stringify([J.recent.map((j) => [j.id, j.status, j.stage, j.kept_path]), lang()]);
+  const J = S.jobs, sig = JSON.stringify([J.recent.map((j) => [j.id, j.status, j.stage, j.kept_path]), lang(), S.broken]);
   if (root.dataset.sig === sig) return;
   root.dataset.sig = sig;
   const tt = J.totals;
+  const B = S.broken || [], isBroken = new Set(B.filter((b) => b.state !== 'replaced').map((b) => b.job_id));
   root.innerHTML = `
     <div class="toolbar"><div><h1 class="page">${t('nav.history')}</h1></div><div class="spacer"></div>
       <button class="btn ghost" id="clear-btn">${I.trash} ${t('hist.clear')}</button></div>
@@ -893,6 +907,13 @@ function drawHistory() {
       <div class="card stat"><div class="label">${t('hist.converted')}</div><div class="value num">${tt.n}</div><div class="sub">${t('hist.files')}</div></div>
       <div class="card stat"><div class="label">${t('hist.failed')}</div><div class="value num">${tt.failed}</div><div class="sub">${t('hist.kept')}</div></div>
     </div>
+    ${B.length ? `<div class="card" style="margin-bottom:16px"><div style="padding:14px 16px 0"><h3 style="margin:0">${t('broken.title')}</h3><p class="help" style="margin:4px 0 0">${t('broken.help')}</p></div>${B.map((b) => `
+      <div class="list-row" style="display:block"><div style="min-width:0"><div class="t">${esc(b.title)} ${brokenBadge(b.state)}</div>
+          <div class="s">${esc(b.subtitle)} · ${when(b.updated)}</div>
+          ${b.note ? `<div class="s">${esc(b.note)}</div>` : ''}${b.message ? `<div class="s" style="overflow-wrap:anywhere">${esc(b.message)}</div>` : ''}</div>
+        <div class="btns" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+          ${['marked', 'none'].includes(b.state) ? `<button class="btn sm" data-bsearch="${b.id}">${I.download} ${t('broken.search')}</button>` : ''}
+          ${['search', 'download'].includes(b.state) ? '' : `<button class="btn sm ghost" data-bdel="${b.id}">${t(b.state === 'replaced' ? 'broken.remove' : 'broken.unmark')}</button>`}</div></div>`).join('')}</div>` : ''}
     ${J.recent.length ? `<div class="card">${J.recent.map((j) => `
       <div class="list-row">
         <div style="min-width:0"><div class="t">${esc(j.title)} ${statusBadge(j.status)} ${autoBadge(j)}</div>
@@ -900,6 +921,7 @@ function drawHistory() {
           ${j.message ? `<div class="s" style="color:${j.status === 'done' ? 'var(--good)' : j.status === 'failed' ? 'var(--bad)' : 'var(--muted)'}">${esc(j.message)}</div>` : ''}
           ${j.status === 'done' && j.kept_path && j.kept_until * 1000 > Date.now() ? `<div class="s">${t('hist.keptUntil', { date: when(j.kept_until) })}
             <button class="btn sm" data-undo="${j.id}" style="margin-left:6px">${I.retry} ${t('hist.undo')}</button></div>` : ''}
+          ${j.status === 'done' && !isBroken.has(j.id) ? `<div class="s"><button class="btn sm ghost" style="margin-left:-8px" data-jbroken="${j.id}">${t('broken.mark')}</button></div>` : ''}
           ${j.status === 'failed' && j.stage === 'damaged' ? `<div class="s" style="margin-top:6px"><button class="btn sm" data-redownload="${j.id}" data-app="${j.kind === 'movie' ? 'Radarr' : 'Sonarr'}">${I.download} ${t('hist.redownload')}</button></div>` : ''}</div>
         <div class="r">${j.status === 'done' ? `<span class="num">${bytes(j.size_before)} → <b>${bytes(j.size_after)}</b></span><br><span class="good num">−${bytes(j.size_before - j.size_after)}</span>` : ''}
           <div class="btns" style="margin-top:4px">
@@ -911,6 +933,13 @@ function drawHistory() {
     const b = e.target.closest('button'); if (!b) return;
     try {
       if (b.id === 'clear-btn') await post('/api/jobs/clear');
+      else if (b.dataset.jbroken) {
+        const j = J.recent.find((x) => String(x.id) === b.dataset.jbroken);
+        if (!confirm(t('broken.confirm', { title: `${j.title} ${j.subtitle}` }))) return;
+        await post(`/api/jobs/${j.id}/broken`); toast(t('broken.marked'), 'good');
+      }
+      else if (b.dataset.bsearch) await post(`/api/broken/${b.dataset.bsearch}/search`);
+      else if (b.dataset.bdel) await api(`/api/broken/${b.dataset.bdel}`, { method: 'DELETE' });
       else if (b.dataset.retry) { await post(`/api/jobs/${b.dataset.retry}/retry`); toast(t('hist.requeued'), 'good'); }
       else if (b.dataset.del) {
         if (b.dataset.kept && !confirm(t('hist.removeKept', { date: b.dataset.kept }))) return;
@@ -979,7 +1008,7 @@ export async function pollJobs() {
   S.doneCount = J.totals.n;
   S.lastDone = Math.max(S.lastDone ?? 0, last?.finished ?? 0);
   if (S.route === 'queue') drawQueue();
-  else if (S.route === 'history') drawHistory();
+  else if (S.route === 'history') { S.broken = (await api('/api/broken').catch(() => null))?.items || S.broken; drawHistory(); }
   else if (S.route === 'library' && S.lib) { updateOverlays(); updateStats(); }
   if (S.detail?.data) updateDetailBadges();
 }

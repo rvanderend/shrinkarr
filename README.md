@@ -92,7 +92,9 @@ Open `http://<container-ip>:8080` afterwards. The **setup wizard** takes you thr
    With **Keep originals** on, the original is first moved to `<root folder>/.shrinkarr-originals/…` (a rename on the same disk, no copying; Sonarr, Radarr and Plex skip folders starting with a dot). The History page then has an **Undo** button until it is deleted after the chosen number of days.
 5. Sonarr/Radarr rescan the item, Plex rescans only that folder.
 
-Files converted before 1.0.11 did not get the check of the number of frames. **Settings → Encoding → Check earlier conversions for missing picture** does that afterwards, file by file, and can repair the damaged ones: the kept original goes back, or Sonarr/Radarr search for another release. It finds picture that is *missing* (holes, or a picture that stops well before the sound); a picture that is there but looks wrong is not noticed.
+Files converted before 1.0.11 did not get the check of the number of frames. **Settings → Encoding → Check earlier conversions for missing picture** does that afterwards, file by file, and can repair the damaged ones: the kept original goes back, or the file is marked as broken. It finds picture that is *missing* (holes, or a picture that stops well before the sound); a picture that is there but looks wrong is not noticed.
+
+**Mark as broken** (in the details of a file, or on the History page) does the same by hand for any file. Without a kept original, another release is downloaded first and the broken file stays until Sonarr/Radarr import the new one over it. When they refuse that only because it is no upgrade, Shrinkarr tells them to import it anyway.
 
 Files that are already HEVC, AV1 or VP9 are left alone.
 

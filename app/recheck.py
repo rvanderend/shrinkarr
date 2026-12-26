@@ -18,7 +18,7 @@ import time
 import httpx
 from fastapi import HTTPException
 
-from . import arr, auto, config, db, media, mkvindex
+from . import arr, auto, broken, config, db, media, mkvindex
 from .i18n import tr
 from .worker import WORKER, storage_ok
 
@@ -128,17 +128,17 @@ async def _where(j: dict) -> str | None:
 
 # --- repairing -------------------------------------------------------------------------
 
-async def repair(j: dict, res: dict) -> str:
-    """Puts the kept original back and converts it again, or has Sonarr/Radarr search for a new copy.
-    Returns what was done; raises when it could not be done, and then the file is still there."""
+async def repair(j: dict, res: dict, search_now: bool = True, wait: bool = True) -> tuple[str, str]:
+    """Puts the kept original back and converts it again, or marks the file as broken and has a new copy
+    downloaded; the file stays until that is in. Returns (state, what was done)."""
     from . import main
     path = await _where(j)
     if not path:
         raise RuntimeError(tr("gone"))
-    playing = await arr.plex_playing()
-    if playing and path in playing:
-        raise RuntimeError(tr("recheck_watched"))
     if j["kept_path"] and os.path.exists(j["kept_path"]):
+        playing = await arr.plex_playing()
+        if playing and path in playing:
+            raise RuntimeError(tr("recheck_watched"))
         try:
             await main.job_undo(j["id"])
         except HTTPException as e:
@@ -150,20 +150,11 @@ async def repair(j: dict, res: dict) -> str:
                                               "size_before", "est_size", "est_seconds", "force")})
             WORKER.wake.set()
         what = tr("recheck_restored")
-    else:
-        app = "radarr" if j["kind"] == "movie" else "sonarr"
-        if not arr.configured(app):
-            raise RuntimeError(f"{app} not configured")
-        # By path, never by the stored id: that can belong to another file by now, and this deletes it.
-        file_id = await arr.find_file(j["kind"], j["arr_id"], path)
-        if not file_id:
-            raise RuntimeError(tr("gone"))
-        blocklisted = await arr.redownload(j["kind"], j["arr_id"], file_id)
-        what = tr("redownload_blocklisted" if blocklisted else "redownload", app=app.capitalize())
-        db.update_job(j["id"], status="redownload", stage="redownload", finished=time.time())
-        asyncio.create_task(arr.LIB.refresh_item("movie" if j["kind"] == "movie" else "series", j["arr_id"]))
-    db.update_job(j["id"], message=describe(res) + ". " + what)
-    return what
+        db.update_job(j["id"], message=(describe(res) + ". " if "missing" in res else "") + what)
+        return "repaired", what
+    b = await broken.mark(j["kind"], j["arr_id"], path, j["title"], j["subtitle"], job_id=j["id"], search_now=search_now,
+                          wait=wait, note=describe(res) if "missing" in res else "")
+    return "broken", b["message"]
 
 
 def _clock(s: float) -> str:
@@ -186,13 +177,12 @@ async def _report(j: dict, res: dict):
         log.exception("Reporting %s failed", name)
 
 
-async def fix(j: dict, res: dict) -> dict:
+async def fix(j: dict, res: dict, search_now: bool = True, wait: bool = True) -> dict:
     """Repairs one file and stores how that went."""
     res = {k: v for k, v in res.items() if k not in ("action", "error")}
     try:
-        res["action"] = await repair(j, res)
-        res["state"] = "repaired"
-        log.info("Repaired %s: %s", j["path"], res["action"])
+        res["state"], res["action"] = await repair(j, res, search_now, wait)
+        log.info("%s: %s", j["path"], res["action"] or "marked as broken")
     except (RuntimeError, OSError, httpx.HTTPError) as e:
         res["error"] = str(e) or type(e).__name__
         log.warning("Could not repair %s: %s", j["path"], res["error"])
@@ -209,11 +199,12 @@ async def handle(j: dict, repair_it: bool):
         if not on():
             return  # stopped halfway: not checked
         res = {"state": "unreadable", "error": str(e)}
-    # Stored before repairing: after a restart in between it is on the list, and not deleted a second time.
+    # Stored before repairing: after a restart in between it is on the list.
     db.update_job(j["id"], checked=time.time(), check_result=json.dumps(res))
-    if res["state"] == "damaged" and repair_it:
-        res = await fix(j, res)
-    if res["state"] in ("damaged", "doubt", "repaired"):
+    # Without repairing: only marked, and one whose original was kept waits for the button that puts it back.
+    if res["state"] == "damaged" and (repair_it or not j["kept_path"]):
+        res = await fix(j, res, repair_it)
+    if res["state"] in ("damaged", "doubt", "repaired", "broken"):
         log.warning("%s: %s", path, describe(res))
         await _report(j, res)
 
@@ -269,23 +260,16 @@ async def run():
             CURRENT.clear()
 
 
-def _back(j: dict) -> bool:
-    """Whether Sonarr/Radarr have a file again for something that was deleted and searched for."""
-    it = arr.LIB.item("movie" if j["kind"] == "movie" else "series", j["arr_id"]) or {}
-    return any(j["kind"] == "movie" or f["label"] == j["subtitle"] for f in it.get("files", []))
-
-
 def overview() -> dict:
     items, counts = [], {}
-    for j in db.q("SELECT id, kind, arr_id, title, subtitle, status, checked, check_result FROM jobs "
+    for j in db.q("SELECT id, kind, arr_id, title, subtitle, checked, check_result FROM jobs "
                   "WHERE check_result IS NOT NULL ORDER BY checked DESC"):
         res = json.loads(j["check_result"])
         counts[res["state"]] = counts.get(res["state"], 0) + 1
-        if res["state"] in ("ok", "gone"):
+        if res["state"] in ("ok", "gone", "broken"):  # broken: has its own list
             continue
         items.append({"id": j["id"], "title": j["title"], "subtitle": j["subtitle"], "checked": j["checked"], **res,
-                      "text": describe(res) if "missing" in res else "",
-                      "back": _back(j) if j["status"] == "redownload" else None})
+                      "text": describe(res) if "missing" in res else ""})
     return {"running": on(), "repair": bool(db.get_state("recheck_repair", True)), "current": dict(CURRENT) or None,
             "waiting": on() and WORKER.busy and not CURRENT,
             "todo": db.one(f"SELECT COUNT(*) AS n FROM jobs WHERE {TODO}")["n"],

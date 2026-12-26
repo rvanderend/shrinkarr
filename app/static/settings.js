@@ -480,11 +480,10 @@ export async function renderSettings(S) {
         : r.todo ? `<div class="srow">${sw('recheck-repair', r.repair, t('set.recheckRepair'))}</div>
           <p class="help" style="margin:4px 0 0">${t('set.recheckRepairHelp')}</p>
           <div class="srow" style="margin-top:8px"><button class="btn sm" id="recheck-start">${t('set.recheckStart', { n: r.todo })}</button></div>` : ''}
-      ${r.done ? `<p class="help" style="margin:8px 0 0">${t('set.recheckCounts', { ok: c.ok || 0, repaired: c.repaired || 0, open: r.items.length - (c.repaired || 0), gone: c.gone || 0 })}</p>` : ''}
+      ${r.done ? `<p class="help" style="margin:8px 0 0">${t('set.recheckCounts', { ok: c.ok || 0, repaired: c.repaired || 0, broken: c.broken || 0, open: r.items.length - (c.repaired || 0), gone: c.gone || 0 })}</p>` : ''}
       ${r.items.length ? `<details class="kept-list" ${open ? 'open' : ''}><summary>${t('set.keptShow')}</summary>${r.items.map((i) => `
         <div class="kept-row"><span class="t">${esc(i.title)}${i.subtitle ? ` <span class="muted">${esc(i.subtitle)}</span>` : ''}
-            <br><span class="muted">${esc([i.text || t('set.recheckUnreadable'), i.action, i.error].filter(Boolean).join(' · '))}</span>
-            ${i.back === null ? '' : `<br><span class="${i.back ? 'good' : 'muted'}">${t(i.back ? 'set.recheckBack' : 'set.recheckSearching')}</span>`}</span>
+            <br><span class="muted">${esc([i.text || t('set.recheckUnreadable'), i.action, i.error].filter(Boolean).join(' · '))}</span></span>
           ${i.state === 'repaired' ? '' : `<span class="r">${i.state === 'unreadable' ? '' : `<button class="btn sm" data-fix="${i.id}">${t('set.recheckRepairOne')}</button>`}
             <button class="btn sm ghost" data-ok="${i.id}">${t('set.recheckOk')}</button></span>`}</div>`).join('')}</details>` : ''}`;
     if ($('#recheck-stop')) $('#recheck-stop').onclick = () => act(() => api('/api/recheck', { method: 'DELETE' }));

@@ -399,6 +399,8 @@ class Worker:
             if not os.path.exists(src):
                 raise Skip(tr("not_on_disk", path=src))
             db.update_job(jid, path=src)
+        if db.one("SELECT 1 FROM broken WHERE kind=? AND file_id=? AND state!='replaced'", (job["kind"], job["file_id"])):
+            raise Skip(tr("broken_skip"))
         # Check this before hours of GPU time: replacing would fail anyway.
         if not writable(Path(src).parent):
             raise Skip(tr("read_only", folder=Path(src).parent))

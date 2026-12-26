@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS outcomes (
     created REAL NOT NULL,
     PRIMARY KEY (kind, file_id)
 );
+-- Files marked as broken, and the new copy on its way; see broken.
+CREATE TABLE IF NOT EXISTS broken (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, arr_id INTEGER NOT NULL, file_id INTEGER NOT NULL,
+    path TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',  -- what is wrong with it
+    job_id INTEGER,                 -- the conversion that made it, if any
+    state TEXT NOT NULL,            -- marked | search | download | none | replaced
+    message TEXT NOT NULL DEFAULT '',
+    tried TEXT, release TEXT, download_id TEXT, next REAL,
+    created REAL NOT NULL, updated REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS samples (
     key TEXT PRIMARY KEY,          -- kind:id:preset (preset "force": a quality measurement)
     ratio REAL NOT NULL, fps REAL NOT NULL, created REAL NOT NULL,

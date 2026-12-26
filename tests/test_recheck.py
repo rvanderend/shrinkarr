@@ -16,7 +16,7 @@ from unittest import mock
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("WORK_DIR", tempfile.mkdtemp())
 
-from app import arr, auto, db, media, mkvindex, recheck  # noqa: E402
+from app import arr, auto, broken, db, media, mkvindex, recheck  # noqa: E402
 
 FPS = 25
 
@@ -94,9 +94,9 @@ class Run(unittest.IsolatedAsyncioTestCase):
         async def find_file(kind, arr_id, path):
             return 1000 + arr_id
 
-        async def redownload(kind, arr_id, file_id):
-            self.log.append(("redownload", file_id))
-            return True
+        async def search(b):
+            self.log.append(("search", b["file_id"]))
+            broken._set(b, state="download", message="x")
 
         async def send(subject, body):
             self.log.append(("report", subject.split()[-1]))
@@ -105,7 +105,7 @@ class Run(unittest.IsolatedAsyncioTestCase):
             return None
 
         for p in (mock.patch.object(recheck, "inspect", inspect), mock.patch.object(arr, "find_file", find_file),
-                  mock.patch.object(arr, "redownload", redownload), mock.patch.object(auto, "send", send),
+                  mock.patch.object(broken, "search", search), mock.patch.object(auto, "send", send),
                   mock.patch.object(arr, "plex_playing", nothing), mock.patch.object(arr, "configured", lambda a: True),
                   mock.patch.object(arr.LIB, "refresh_item", nothing)):
             p.start()
@@ -132,9 +132,10 @@ class Run(unittest.IsolatedAsyncioTestCase):
         self.found = {"b": self.BAD}
         c, b, a = self.job("c"), self.job("b"), self.job("a")
         await self.go()
-        self.assertEqual(self.log, [("check", "a"), ("check", "b"), ("redownload", 1002), ("report", "b"), ("check", "c")])
-        self.assertEqual(db.one("SELECT status FROM jobs WHERE id=?", (b,))["status"], "redownload")
-        self.assertEqual([self.result(i)["state"] for i in (a, b, c)], ["ok", "repaired", "ok"])
+        self.assertEqual(self.log, [("check", "a"), ("check", "b"), ("search", 1002), ("report", "b"), ("check", "c")])
+        self.assertEqual(db.one("SELECT status FROM jobs WHERE id=?", (b,))["status"], "done")  # still there
+        self.assertTrue((self.dir / "b.mkv").exists())
+        self.assertEqual([self.result(i)["state"] for i in (a, b, c)], ["ok", "broken", "ok"])
         self.log.clear()
         await self.go()  # everything was checked
         self.assertEqual(self.log, [])
@@ -146,8 +147,9 @@ class Run(unittest.IsolatedAsyncioTestCase):
         self.found = {"b": {**self.BAD, "state": "doubt"}}
         b = self.job("b")
         await self.go()
-        self.assertNotIn("redownload", [x[0] for x in self.log])
-        self.assertEqual([self.result(i)["state"] for i in (a, b)], ["damaged", "doubt"])
+        self.assertNotIn("search", [x[0] for x in self.log])
+        self.assertEqual([self.result(i)["state"] for i in (a, b)], ["broken", "doubt"])
+        self.assertEqual([b["state"] for b in db.q("SELECT state FROM broken")], ["marked"])
 
     async def test_a_failed_repair_is_reported_and_the_rest_goes_on(self):
         self.found = {"b": self.BAD}
