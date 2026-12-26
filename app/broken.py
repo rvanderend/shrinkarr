@@ -78,7 +78,8 @@ def choose(releases: list[dict], not_these: set[str], languages: set[str], episo
            resolution: int = 0) -> dict | None:
     """The release Sonarr/Radarr would like best, if the broken file weren't there. One with a higher resolution
     than the file had (and than 1080p) only when there is nothing else: a profile that allows any quality would
-    give 20 GB of 4K for an episode in 720p."""
+    give 20 GB of 4K for an episode in 720p. And rather one without other languages: a dubbed release often has
+    the dubbing as its default track."""
     good = []
     for r in releases:
         if not all(ONLY_OLD.match(x) for x in _reasons(r)) or _norm(r["title"]) in not_these:
@@ -89,9 +90,9 @@ def choose(releases: list[dict], not_these: set[str], languages: set[str], episo
         have = {x["name"].lower() for x in r.get("languages") or []}
         if languages and have and not have & {"unknown", "original"} and not languages <= have:
             continue
-        good.append(r)
-    top = max(resolution, 1080)
-    return min(good, key=lambda r: (_resolution(r) > top, r.get("releaseWeight") or 0), default=None)
+        extra = len(have - languages - {"unknown", "original"}) if languages else 0
+        good.append((_resolution(r) > max(resolution, 1080), extra, r.get("releaseWeight") or 0, len(good), r))
+    return min(good)[-1] if good else None
 
 
 def _resolution(x: dict) -> int:

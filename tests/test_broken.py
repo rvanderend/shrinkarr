@@ -44,6 +44,7 @@ class Choose(unittest.TestCase):
         self.assertIsNone(self.pick(rel("a", langs=["German"])))
         self.assertIsNone(self.pick(rel("a"), langs=["english", "dutch"]))
         self.assertEqual(self.pick(rel("a", langs=["Unknown"])), "a")
+        self.assertEqual(self.pick(rel("a", 0, langs=["German", "English"]), rel("b", 1)), "b")
         self.assertIsNone(self.pick(rel("a", eps=[1, 2])))
         self.assertIsNone(self.pick(rel("a", fullSeason=True)))
 
