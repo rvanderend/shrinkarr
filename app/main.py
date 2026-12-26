@@ -376,7 +376,7 @@ async def precise_estimate(req: EstimateReq):
     if not files:
         raise HTTPException(400, "nothing")
     files = sorted(files, key=lambda f: -f["size"])[:2]
-    if WORKER.current:
+    if WORKER.busy:
         raise HTTPException(409, "busy")
     enc = await encoders.resolve()
     results = []
@@ -429,7 +429,7 @@ async def _force_measure(req: EstimateReq, preset: str, it: dict):
     key = f"{req.kind}:{req.id}"
     if key in FORCE_MEASURING or key in FORCE_WAITING:
         return await item_detail(req.kind, req.id, preset)
-    if WORKER.current:
+    if WORKER.busy:
         raise HTTPException(409, "busy")
     f = await _force_file(it)
     FORCE_MEASURING[key] = time.time()
@@ -500,7 +500,7 @@ async def measure_stop():
 
 async def _force_batch():
     while FORCE_WAITING:
-        if WORKER.current:  # a conversion goes first: both on the GPU would spoil the speed of each
+        if WORKER.busy:  # a conversion goes first: together they can run out of memory, and slow each other down
             await asyncio.sleep(5)
             continue
         key = FORCE_WAITING.pop(0)

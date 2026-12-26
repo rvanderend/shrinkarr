@@ -194,6 +194,7 @@ class Worker:
     def __init__(self):
         self.wake = asyncio.Event()
         self.current: int | None = None
+        self.next_up = False  # a job is running, or waits for a measurement to finish
         self.proc: dict = {}
         self.cancel_requested = False
         self.state = "idle"  # idle | running | paused | waiting | waiting_auto | waiting_storage | setup
@@ -224,10 +225,16 @@ class Worker:
                     self.state = "waiting"
                 elif ready:
                     if job := await asyncio.to_thread(first_reachable, ready):
-                        # Looking at the storage can take a while (disks that spin up): cancelled or paused since?
-                        if not db.get_settings()["paused"] and (job := self._still_queued(job)):
-                            self.state = "running"
-                            await self.process(job)
+                        # A quality measurement finishes first: together they can need more memory than there is,
+                        # and Linux then kills one of them. No new measurement starts in the meantime.
+                        self.next_up, self.state = True, "running"
+                        try:
+                            async with media.SAMPLE_LOCK:
+                                # That, or disks that spin up, can take a while: cancelled or paused since?
+                                if not db.get_settings()["paused"] and (job := self._still_queued(job)):
+                                    await self.process(job)
+                        finally:
+                            self.next_up = False
                         continue
                     if self.state != "waiting_storage":
                         log.warning("The media storage is not available; the queue waits for it")
@@ -248,6 +255,10 @@ class Worker:
             except Exception:  # noqa: BLE001
                 log.exception("Error in the worker loop")
                 await asyncio.sleep(10)
+
+    @property
+    def busy(self) -> bool:
+        return self.next_up or self.current is not None
 
     @staticmethod
     def _still_queued(job: dict) -> dict | None:

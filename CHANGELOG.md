@@ -16,7 +16,7 @@
 - **Cancel** and *Pause* also work while the job is still being prepared or the disks spin up. A job whose end could not be stored (disk full) no longer stays *running*.
 - **Undo** finds a converted file that Radarr or Sonarr gave another name, and refuses when there is another version under another name.
 - Very long file names no longer fail at the end; originals are kept next to the file when the root folder is read-only; imports are tried again when Sonarr or Radarr didn't answer; *Start now* ends when only automatic jobs are waiting.
-- **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome. Conversions go first, *Stop* drops the ones still waiting, and nothing is converted by itself.
+- **Measuring several movies for Shrink anyway:** with *Show → Shrink anyway*, selecting movies now gives *Measure quality*, which measures them one after the other in the background (*All not measured* picks the ones without a result). The tiles show the outcome. A conversion waits for the measurement that is running and then goes first (before, both could run at the same time and run out of memory on a small machine), *Stop* drops the ones still waiting, and nothing is converted by itself.
 - **Shrink anyway for several movies:** in the same selection, *Shrink anyway* queues the movies whose measurement reached the target with enough gain, after a confirm with the total size before and after. Movies without a measurement are left out. Before, every movie had to be opened to measure and to queue it.
 
 Security:

@@ -11,7 +11,7 @@ from unittest import mock
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("WORK_DIR", tempfile.mkdtemp())
 
-from app import arr, main, media  # noqa: E402
+from app import arr, db, main, media  # noqa: E402
 
 
 def movie(i):
@@ -91,6 +91,38 @@ class Batch(unittest.IsolatedAsyncioTestCase):
             main.WORKER.current = None
             await main._force_batch_task
         self.assertEqual(self.order, [1])
+
+    async def test_a_conversion_waits_for_the_measurement_and_goes_before_the_next(self):
+        steps, w, real = [], main.WORKER, asyncio.sleep
+        job = {"id": 9, "stage": ""}
+        queued = [job]
+
+        async def measure(key, f):
+            async with media.SAMPLE_LOCK:
+                steps.append(f"measure {f['fileId']}")
+                await real(0.05)
+                steps.append("measured")
+
+        async def process(j):
+            steps.append("convert")
+            queued.clear()
+            await real(0.02)
+            steps.append("converted")
+
+        settings = {"setup_done": True, "paused": False, "window_enabled": False}
+        with mock.patch.object(main, "_force_run", measure), mock.patch.object(w, "process", process), \
+                mock.patch.object(w, "_still_queued", lambda j: j), \
+                mock.patch.object(main.asyncio, "sleep", lambda s: real(0.001)), \
+                mock.patch("app.worker.first_reachable", lambda jobs: jobs[0]), \
+                mock.patch("app.worker.eligible", lambda j, s: True), mock.patch("app.worker.in_window", lambda s: True), \
+                mock.patch.object(db, "requeue_running"), mock.patch.object(db, "get_settings", lambda: settings), \
+                mock.patch.object(db, "get_state", lambda k: None), mock.patch.object(db, "q", lambda *a: list(queued)):
+            await main.measure_batch(main.MeasureReq(ids=[1, 3]))
+            await real(0.01)
+            task = asyncio.create_task(w.run())
+            await asyncio.wait_for(main._force_batch_task, 5)
+            task.cancel()
+        self.assertEqual(steps, ["measure 1", "measured", "convert", "converted", "measure 3", "measured"])
 
 
 if __name__ == "__main__":
