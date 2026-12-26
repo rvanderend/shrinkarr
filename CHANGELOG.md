@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.12
 
+- **A worker for the 3D office** of [Media Server Dashboard Extended](https://github.com/freelancer381/media-server-dashboard-extended): `/api/office` says what Shrinkarr is doing, and `flexcrew/` has the worker with a press on its desk. See the README.
 - Home Assistant card: the reason the graphics card is limited is escaped too, like every other text from the server.
 
 ## 1.0.11
