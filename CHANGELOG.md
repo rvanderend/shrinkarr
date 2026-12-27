@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.13
 
 - **A calendar on the History page:** per day what was converted (and how much that saved), what failed or was skipped, when the queue is expected to get to the files that wait, and when kept originals are deleted. Click a day for the titles, with the same buttons as in the list (*Undo*, *Try again*…). *All* shows the list as before; your choice is remembered per browser. The planned days are an estimate, from the expected durations and your time windows.
 - Designarr 0.4.0. The icons, messages and side panel now come from Designarr too, instead of our own copies.
