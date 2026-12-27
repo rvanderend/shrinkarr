@@ -10,7 +10,7 @@ import os
 import shutil
 import time
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import arr, config, db, encoders, media, naming
@@ -52,6 +52,63 @@ def eligible(job: dict, s: dict) -> bool:
     if job.get("source") != "auto":
         return True
     return (job.get("not_before") or 0) <= time.time() and _between(s["auto_window_start"], s["auto_window_end"])
+
+
+def _opens(a: str, b: str, t: float) -> float | None:
+    """The first moment from t on that lies in the time window a–b (local time); None if it never opens."""
+    if a == b:
+        return None
+    d = datetime.fromtimestamp(t)
+    now = d.strftime("%H:%M")
+    if (a <= now < b) if a < b else (now >= a or now < b):
+        return t
+    start = d.replace(hour=int(a[:2]), minute=int(a[3:]), second=0, microsecond=0)
+    return (start if start > d else start + timedelta(days=1)).timestamp()
+
+
+def _can_start(job: dict, s: dict, t: float, bypass: bool) -> float | None:
+    """When this job may start, at t at the earliest: the same rules as eligible() and in_window()."""
+    windows = [] if bypass or not s["window_enabled"] else [(s["window_start"], s["window_end"])]
+    if job.get("source") == "auto":
+        t = max(t, job.get("not_before") or 0)
+        windows.append((s["auto_window_start"], s["auto_window_end"]))
+    for _ in range(4):  # two windows: go back and forth until both are open
+        at = t
+        for a, b in windows:
+            if (at := _opens(a, b, at)) is None:
+                return None
+        if at == t:
+            return t
+        t = at
+    return None
+
+
+def forecast(queue: list[dict], s: dict, until: float, bypass: bool = False) -> list[dict]:
+    """The queue with the expected start of each job (starts), up to `until`. An estimate: it only knows the
+    estimated durations and the time windows."""
+    now = t = time.time()
+    out, manual, automatic = [], [], []
+    for j in queue:
+        if j["status"] == "running":
+            out.append({**j, "starts": j["started"] or now})
+            t = now + (j["eta"] or (j["est_seconds"] or 0) * (1 - (j["progress"] or 0)))
+        else:
+            (automatic if j["source"] == "auto" else manual).append(j)
+    if s["paused"]:
+        return out
+    while manual or automatic:
+        # Manual jobs all have the same rules, so only the first one counts; the lowest position goes first.
+        options = [(at, j["position"], j["id"], j) for j in (*manual[:1], *automatic)
+                   if (at := _can_start(j, s, t, bypass)) is not None]
+        if not options:
+            break
+        at, _, _, j = min(options, key=lambda o: o[:3])
+        if at >= until:
+            break
+        (automatic if j["source"] == "auto" else manual).remove(j)
+        out.append({**j, "starts": at})
+        t = at + (j["est_seconds"] or 0)
+    return out
 
 
 PLEX_WAIT_MAX = 12 * 3600  # waiting longer than this for a viewer: skip after all

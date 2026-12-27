@@ -21,6 +21,7 @@
 - **Re-encodes on the GPU** to HEVC: Intel Quick Sync, AMD/Intel VAAPI, NVIDIA NVENC, or the CPU (libx265) when there is no GPU. Usually 50–70% smaller at hardly any visible difference.
 - **Keeps everything else as it is.** All audio tracks, subtitles (MP4 text subtitles become SRT, closed captions in the video stream are saved as an SRT track), chapters and attachments (fonts) are copied 1:1. Cover art inside the file is left out, and a file with more than one video track is left alone.
 - **Replaces safely.** The new file is checked (codec, number of frames, audio and subtitle tracks, duration, minimum gain) before it replaces the original. Sonarr, Radarr and Plex rescan afterwards.
+- **A calendar** of what was converted, what failed, what the queue will do and when kept originals are deleted.
 - **Can keep originals** for a few days (optional), so you can undo a conversion with one click.
 - **Never replaces a file someone is watching** in Plex: it waits until playback stops.
 - **Converts new downloads automatically** (optional) through a webhook from Sonarr/Radarr, inside a time window, for example at night.
