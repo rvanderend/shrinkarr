@@ -34,6 +34,12 @@ class Choose(unittest.TestCase):
     def test_not_the_same_release_again(self):
         self.assertEqual(self.pick(rel("Show.S01E01-GRP  extracted"), rel("b", 1), tried=["Show S01E01-GRP"]), "b")
 
+    def test_the_same_release_once_more_when_there_is_no_other(self):
+        low = "Custom Formats  have score 0 below Movie's profile minimum 100"
+        rs = [rel("Film VC1", why=[CUTOFF, low]), rel("Other", why=[low])]
+        self.assertEqual(broken.same_again(rs, {"filmvc1"}, set())["title"], "Film VC1")
+        self.assertIsNone(broken.same_again(rs, {"filmvc1"}, {"filmvc1"}))
+
     def test_no_4k_for_a_smaller_file(self):
         big, hd = rel("a", 0, quality={"quality": {"resolution": 2160}}), rel("b", 1, quality={"quality": {"resolution": 1080}})
         self.assertEqual(self.pick(big, hd), "b")
@@ -136,6 +142,9 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         await broken.tick()
         self.assertEqual(self.now()["release"], "Film-NEXT")
         self.history.append({"eventType": "downloadFailed", "downloadId": "Film-NEXT"})
+        await broken.tick()
+        self.assertEqual(self.now()["release"], "Film.x264-OLD")  # the one it came from, as a last resort
+        self.history.append({"eventType": "downloadFailed", "downloadId": "Film.x264-OLD"})
         await broken.tick()
         b = self.now()
         self.assertEqual(b["state"], "none")

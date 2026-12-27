@@ -95,6 +95,14 @@ def choose(releases: list[dict], not_these: set[str], languages: set[str], episo
     return min(good)[-1] if good else None
 
 
+def same_again(releases: list[dict], names: set[str], tried: set[str]) -> dict | None:
+    """The release the broken file came from, once more. The conversion may have done the damage, and then the
+    release itself is fine. A score that got too low since doesn't count against what was good enough before."""
+    return next((r for r in sorted(releases, key=lambda r: r.get("releaseWeight") or 0)
+                 if _norm(r["title"]) in names - tried and not r.get("fullSeason")
+                 and all(ONLY_OLD.match(x) or x.startswith("Custom Formats") for x in _reasons(r))), None)
+
+
 def _resolution(x: dict) -> int:
     return ((x.get("quality") or {}).get("quality") or {}).get("resolution") or 0
 
@@ -171,7 +179,7 @@ async def search(b: dict):
                 if not eps:
                     raise RuntimeError(tr("gone"))
                 params, episodes, ids = {"episodeId": eps[0]["id"]}, {e["episodeNumber"] for e in eps}, {e["id"] for e in eps}
-            # Not the release the broken file came from, under any of the names it had.
+            # The release the broken file came from, under any of the names it had: only when there is no other.
             names = {file.get("sceneName"), Path(b["path"]).stem, *tried}
             if b["job_id"] and (j := db.one("SELECT orig_path FROM jobs WHERE id=?", (b["job_id"],))) and j["orig_path"]:
                 names.add(Path(j["orig_path"]).stem)
@@ -180,7 +188,8 @@ async def search(b: dict):
             names |= {e.get("sourceTitle") for e in came}
             releases = await arr.api(app, "GET", "/release", params=params, timeout=300) or []
             languages = wanted_languages(file)
-            r = choose(releases, {_norm(n) for n in names if n}, languages, episodes, _resolution(file))
+            names, before = {_norm(n) for n in names if n}, {_norm(n) for n in tried}
+            r = choose(releases, names, languages, episodes, _resolution(file)) or same_again(releases, names, before)
             if not r:
                 _set(b, state="none", next=time.time() + AGAIN,
                      message=tr("broken_none", n=len(releases), langs=", ".join(sorted(languages)) or "?"))
