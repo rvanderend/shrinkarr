@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS outcomes (
     created REAL NOT NULL,
     PRIMARY KEY (kind, file_id)
 );
+-- Files marked as broken, and the new copy on its way; see broken.
+CREATE TABLE IF NOT EXISTS broken (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, arr_id INTEGER NOT NULL, file_id INTEGER NOT NULL,
+    path TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',  -- what is wrong with it
+    job_id INTEGER,                 -- the conversion that made it, if any
+    state TEXT NOT NULL,            -- marked | search | download | none | replaced
+    message TEXT NOT NULL DEFAULT '',
+    tried TEXT, release TEXT, download_id TEXT, next REAL,
+    created REAL NOT NULL, updated REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS samples (
     key TEXT PRIMARY KEY,          -- kind:id:preset (preset "force": a quality measurement)
     ratio REAL NOT NULL, fps REAL NOT NULL, created REAL NOT NULL,
@@ -95,7 +107,10 @@ def conn() -> sqlite3.Connection:
         # re-encoded, 0 if only the audio was converted (NULL for jobs from before this column).
         # swap: what replacing the file is about to do (JSON), from the copy until it is done; see worker._recover.
         # hidden: removed from the history list, but still needed for the totals and the kept original.
+        # checked, check_result: when the picture of the converted file was checked for holes, and what that
+        # found (JSON); see recheck.
         for col in ("kept_path TEXT", "kept_until REAL", "orig_path TEXT", "renamed TEXT",
+                    "checked REAL", "check_result TEXT",
                     "swap TEXT", "force INTEGER NOT NULL DEFAULT 0", "video INTEGER", "hidden INTEGER NOT NULL DEFAULT 0"):
             if col.split()[0] not in cols:
                 _conn.execute(f"ALTER TABLE jobs ADD COLUMN {col}")

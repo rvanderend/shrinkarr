@@ -354,6 +354,8 @@ export async function renderSettings(S) {
         <h4>${t('set.keep')}</h4><p class="help">${t('set.keepHelp')}</p>
         <div class="srow">${sel('keep-days', [0, 1, 3, 7, 14, 30].map((n) => [n, n ? t('set.keepDays', { n }) : t('set.keepOff')]), s.keep_days)}</div>
         <div id="kept-body"></div>
+        <h4>${t('set.recheck')}</h4><p class="help">${t('set.recheckHelp')}</p>
+        <div id="recheck-body"></div>
         <h4>${t('set.dts')}</h4><p class="help">${t('set.dtsHelp')}</p>
         <div class="srow">${sw('dts-on', s.dts_to_eac3, t('set.on'))}</div>
         <h4>${t('set.rename')}</h4><p class="help">${t('set.renameHelp')}</p>
@@ -463,6 +465,41 @@ export async function renderSettings(S) {
     });
   };
   renderKept();
+  // Files converted before the frames were counted: one by one check, repair, report.
+  const renderRecheck = async () => {
+    const el = $('#recheck-body'); if (!el) return;
+    const r = await api('/api/recheck').catch(() => null); if (!r) return;
+    const again = () => setTimeout(() => { if (document.body.contains(el)) renderRecheck(); }, 5000);
+    const open = $('details', el)?.open ?? true, c = r.counts;
+    const act = async (fn) => { try { await fn(); } catch (e) { toast(e.message, 'bad'); } renderRecheck(); };
+    const name = (i) => i.title + (i.subtitle ? ` ${i.subtitle}` : '');
+    el.innerHTML = `
+      ${r.running || r.todo ? '' : `<p class="help" style="margin:0">${t('set.recheckNone')}</p>`}
+      ${r.running ? `<div class="srow kept-sum"><span>${t('set.recheckRunning', { done: r.done, total: r.done + r.todo })}${r.current ? ` · ${t('set.recheckNow', { title: esc(name(r.current)) })}` : r.waiting ? ` · ${t('set.recheckWaiting')}` : ''}</span>
+          <button class="btn sm" id="recheck-stop">${t('set.recheckStop')}</button></div>`
+        : r.todo ? `<div class="srow">${sw('recheck-repair', r.repair, t('set.recheckRepair'))}</div>
+          <p class="help" style="margin:4px 0 0">${t('set.recheckRepairHelp')}</p>
+          <div class="srow" style="margin-top:8px"><button class="btn sm" id="recheck-start">${t('set.recheckStart', { n: r.todo })}</button></div>` : ''}
+      ${r.done ? `<p class="help" style="margin:8px 0 0">${t('set.recheckCounts', { ok: c.ok || 0, repaired: c.repaired || 0, broken: c.broken || 0, open: r.items.length - (c.repaired || 0), gone: c.gone || 0 })}</p>` : ''}
+      ${r.items.length ? `<details class="kept-list" ${open ? 'open' : ''}><summary>${t('set.keptShow')}</summary>${r.items.map((i) => `
+        <div class="kept-row"><span class="t">${esc(i.title)}${i.subtitle ? ` <span class="muted">${esc(i.subtitle)}</span>` : ''}
+            <br><span class="muted">${esc([i.text || t('set.recheckUnreadable'), i.action, i.error].filter(Boolean).join(' · '))}</span></span>
+          ${i.state === 'repaired' ? '' : `<span class="r">${i.state === 'unreadable' ? '' : `<button class="btn sm" data-fix="${i.id}">${t('set.recheckRepairOne')}</button>`}
+            <button class="btn sm ghost" data-ok="${i.id}">${t('set.recheckOk')}</button></span>`}</div>`).join('')}</details>` : ''}`;
+    if ($('#recheck-stop')) $('#recheck-stop').onclick = () => act(() => api('/api/recheck', { method: 'DELETE' }));
+    if ($('#recheck-start')) $('#recheck-start').onclick = () => {
+      const repair = $('#recheck-repair').checked;
+      if (repair && !confirm(t('set.recheckConfirm', { n: r.todo }))) return;
+      act(() => post('/api/recheck', { repair }));
+    };
+    $$('[data-fix]', el).forEach((b) => b.onclick = () => {
+      const i = r.items.find((x) => String(x.id) === b.dataset.fix);
+      if (confirm(t('set.recheckRepairConfirm', { title: name(i) }))) act(() => post(`/api/recheck/${i.id}/repair`));
+    });
+    $$('[data-ok]', el).forEach((b) => b.onclick = () => act(() => post(`/api/recheck/${b.dataset.ok}/ok`)));
+    if (r.running) again();
+  };
+  renderRecheck();
   $('#dts-on').onchange = async (e) => { await save({ dts_to_eac3: e.target.checked }); S.lib = null; };
   $('#rename-on').onchange = (e) => save({ rename_codec: e.target.checked });
   // Files converted before the option was on: scan, show what changes, rename after a confirm.

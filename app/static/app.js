@@ -542,6 +542,11 @@ function fileDetails(f) {
   </dl>`;
 }
 
+const BROKEN_CLS = { marked: 'bad', none: 'bad', search: 'accent', download: 'accent', replaced: 'good' };
+const brokenBadge = (state) => (state ? `<span class="badge ${BROKEN_CLS[state] || ''}">${t('broken.s.' + state)}</span>` : '');
+// Marking a file as broken, in the detail panel.
+const brokenBtn = (f) => (f.broken ? brokenBadge(f.broken) : f.job ? '' : `<button class="btn sm ghost" data-broken="${f.fileId}">${t('broken.mark')}</button>`);
+
 const outcomeBadge = (o) => (o ? `<span class="badge ${o.result === 'damaged' ? 'bad' : 'warn'}">${t(o.result === 'damaged' ? 'tile.damaged' : 'tile.noGain')}</span>` : '');
 
 // Nothing to convert because of earlier attempts: say why, and keep the presets (another one may gain enough).
@@ -625,7 +630,7 @@ function renderDetail() {
   let filesHtml;
   if (!isSeries) {
     const f = d.files[0];
-    filesHtml = `<div class="section-title">${t('detail.file')} ${jobBadge(f.job)}</div><div class="card">${fileDetails(f)}</div>`;
+    filesHtml = `<div class="section-title">${t('detail.file')} ${jobBadge(f.job)}</div><div class="card">${fileDetails(f)}<div style="margin-top:10px">${brokenBtn(f)}</div></div>`;
   } else {
     const seasons = new Map();
     d.files.forEach((f) => { const k = f.season ?? 0; if (!seasons.has(k)) seasons.set(k, []); seasons.get(k).push(f); });
@@ -644,7 +649,7 @@ function renderDetail() {
             <label class="file">
               <input type="checkbox" class="cb" data-file="${f.fileId}" ${sel.has(f.fileId) ? 'checked' : ''} ${f.convertible && !f.job ? '' : 'disabled'}>
               <div style="min-width:0"><div class="name">${esc(f.label)}</div>
-                <div class="det"><span class="badge ${f.convertible || f.outcome ? '' : 'good'}">${esc(f.codecLabel)}</span>${esc(f.bucket)} ${jobBadge(f.job)}${f.job ? '' : outcomeBadge(f.outcome)}</div></div>
+                <div class="det"><span class="badge ${f.convertible || f.outcome ? '' : 'good'}">${esc(f.codecLabel)}</span>${esc(f.bucket)} ${jobBadge(f.job)}${f.job ? '' : outcomeBadge(f.outcome)} ${brokenBtn(f)}</div></div>
               <div class="sz num">${bytes(f.size)}${f.convertible ? `<br><span class="est">~${bytes(f.estSize)}</span>` : ''}</div>
             </label>`).join('')}</div>
         </details>`;
@@ -743,6 +748,14 @@ function renderDetail() {
   });
   $$('#drawer input[data-file]').forEach((cb) => cb.addEventListener('change', () => {
     const id = +cb.dataset.file; if (cb.checked) sel.add(id); else sel.delete(id); renderDetailKeepScroll();
+  }));
+  $$('#drawer [data-broken]').forEach((b) => b.addEventListener('click', async (e) => {
+    e.preventDefault();  // the row is a label with a checkbox
+    const f = d.files.find((x) => String(x.fileId) === b.dataset.broken);
+    if (!confirm(t('broken.confirm', { title: d.kind === 'series' ? `${d.title} ${f.label}` : d.title }))) return;
+    b.disabled = true;
+    try { await post('/api/broken', { kind: d.kind, id: d.id, fileIds: [f.fileId] }); toast(t('broken.marked'), 'good'); } catch (err) { toast(err.message, 'bad'); }
+    openDetail(d.kind, d.id, d.preset);
   }));
   $$('#drawer input[data-season]').forEach((cb) => cb.addEventListener('change', () => {
     const s = +cb.dataset.season;
@@ -882,7 +895,7 @@ let cal = null;
 const historyView = () => store.get('historyView', 'calendar');
 async function renderHistory() {
   cal?.destroy(); cal = null;
-  $('#view').innerHTML = `<div id="h-top"></div><div id="h-root"><div class="empty"><div class="spinner"></div></div></div>`;
+  $('#view').innerHTML = `<div id="h-top"></div><div id="h-broken"></div><div id="h-root"><div class="empty"><div class="spinner"></div></div></div>`;
   $('#h-top').onclick = async (e) => {
     const v = e.target.closest('[data-view]')?.dataset.view;
     if (v && v !== historyView()) { store.set('historyView', v); renderHistory(); }
@@ -908,14 +921,31 @@ function drawHistory() {
       <div class="card stat"><div class="label">${t('hist.failed')}</div><div class="value num">${tt.failed}</div><div class="sub">${t('hist.kept')}</div></div>
     </div>`;
   }
+  drawBroken();
   // The calendar also shows the queue: load it again when that changed, not for every percent of progress.
-  const sig = JSON.stringify([recent, lang(), asCal && [J.paused, J.bypass, J.queue.map((j) => [j.id, j.status])]]);
+  const sig = JSON.stringify([recent, lang(), S.broken, asCal && [J.paused, J.bypass, J.queue.map((j) => [j.id, j.status])]]);
   if (root.dataset.sig === sig) return;
   root.dataset.sig = sig;
   if (asCal) { if (cal) cal.refresh(); else drawCalendar(root); return; }
   root.innerHTML = J.recent.length ? `<div class="card">${J.recent.map((j) => historyRow(j)).join('')}</div>` : `<div class="empty">${I.inbox}<p>${t('hist.empty')}</p></div>`;
   historyActions(root);
 }
+
+// The files marked as broken, and how far the new copy is: above the calendar and the list.
+function drawBroken() {
+  const el = $('#h-broken'), B = S.broken || [], sig = JSON.stringify([B, lang()]);
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.innerHTML = B.length ? `<div class="card" style="margin-bottom:16px"><div style="padding:14px 16px 0"><h3 style="margin:0">${t('broken.title')}</h3><p class="help" style="margin:4px 0 0">${t('broken.help')}</p></div>${B.map((b) => `
+      <div class="list-row" style="display:block"><div style="min-width:0"><div class="t">${esc(b.title)} ${brokenBadge(b.state)}</div>
+          <div class="s">${esc(b.subtitle)} · ${when(b.updated)}</div>
+          ${b.note ? `<div class="s">${esc(b.note)}</div>` : ''}${b.message ? `<div class="s" style="overflow-wrap:anywhere">${esc(b.message)}</div>` : ''}</div>
+        <div class="btns" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+          ${['marked', 'none'].includes(b.state) ? `<button class="btn sm" data-bsearch="${b.id}">${I.download} ${t('broken.search')}</button>` : ''}
+          ${['search', 'download'].includes(b.state) ? '' : `<button class="btn sm ghost" data-bdel="${b.id}">${t(b.state === 'replaced' ? 'broken.remove' : 'broken.unmark')}</button>`}</div></div>`).join('')}</div>` : '';
+  historyActions(el);
+}
+const isBroken = (j) => (S.broken || []).some((b) => b.job_id === j.id && b.state !== 'replaced');
 
 function historyRow(j, poster = false) {
   return `
@@ -925,6 +955,7 @@ function historyRow(j, poster = false) {
           ${j.message ? `<div class="s" style="color:${j.status === 'done' ? 'var(--good)' : j.status === 'failed' ? 'var(--bad)' : 'var(--muted)'}">${esc(j.message)}</div>` : ''}
           ${j.status === 'done' && j.kept_path && j.kept_until * 1000 > Date.now() ? `<div class="s">${t('hist.keptUntil', { date: when(j.kept_until) })}
             <button class="btn sm" data-undo="${j.id}" style="margin-left:6px">${I.retry} ${t('hist.undo')}</button></div>` : ''}
+          ${j.status === 'done' && !isBroken(j) ? `<div class="s"><button class="btn sm ghost" style="margin-left:-8px" data-jbroken="${j.id}" data-title="${esc(`${j.title} ${j.subtitle}`)}">${t('broken.mark')}</button></div>` : ''}
           ${j.status === 'failed' && j.stage === 'damaged' ? `<div class="s" style="margin-top:6px"><button class="btn sm" data-redownload="${j.id}" data-app="${j.kind === 'movie' ? 'Radarr' : 'Sonarr'}">${I.download} ${t('hist.redownload')}</button></div>` : ''}</div>
         <div class="r">${j.status === 'done' ? `<span class="num">${bytes(j.size_before)} → <b>${bytes(j.size_after)}</b></span><br><span class="good num">−${bytes(j.size_before - j.size_after)}</span>` : ''}
           <div class="btns" style="margin-top:4px">
@@ -938,7 +969,13 @@ function historyActions(root) {
   root.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     try {
-      if (b.dataset.retry) { await post(`/api/jobs/${b.dataset.retry}/retry`); toast(t('hist.requeued'), 'good'); }
+      if (b.dataset.jbroken) {
+        if (!confirm(t('broken.confirm', { title: b.dataset.title }))) return;
+        await post(`/api/jobs/${b.dataset.jbroken}/broken`); toast(t('broken.marked'), 'good');
+      }
+      else if (b.dataset.bsearch) await post(`/api/broken/${b.dataset.bsearch}/search`);
+      else if (b.dataset.bdel) await api(`/api/broken/${b.dataset.bdel}`, { method: 'DELETE' });
+      else if (b.dataset.retry) { await post(`/api/jobs/${b.dataset.retry}/retry`); toast(t('hist.requeued'), 'good'); }
       else if (b.dataset.del) {
         if (b.dataset.kept && !confirm(t('hist.removeKept', { date: b.dataset.kept }))) return;
         await api('/api/jobs/' + b.dataset.del, { method: 'DELETE' });
@@ -1069,7 +1106,7 @@ export async function pollJobs() {
   S.doneCount = J.totals.n;
   S.lastDone = Math.max(S.lastDone ?? 0, last?.finished ?? 0);
   if (S.route === 'queue') drawQueue();
-  else if (S.route === 'history') drawHistory();
+  else if (S.route === 'history') { S.broken = (await api('/api/broken').catch(() => null))?.items || S.broken; drawHistory(); }
   else if (S.route === 'library' && S.lib) { updateOverlays(); updateStats(); }
   if (S.detail?.data) updateDetailBadges();
 }
