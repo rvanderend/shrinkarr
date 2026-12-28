@@ -82,7 +82,7 @@ def choose(releases: list[dict], not_these: set[str], languages: set[str], episo
     the dubbing as its default track."""
     good = []
     for r in releases:
-        if not all(ONLY_OLD.match(x) for x in _reasons(r)) or _norm(r["title"]) in not_these:
+        if not all(ONLY_OLD.match(x) for x in _reasons(r)) or _norm(r["title"]) in not_these or _whole_disc(r):
             continue
         if episodes is not None:  # exactly the episodes of this file: nothing else gets replaced along
             if r.get("fullSeason") or set(r.get("mappedEpisodeNumbers") or r.get("episodeNumbers") or []) != episodes:
@@ -101,6 +101,13 @@ def same_again(releases: list[dict], names: set[str], tried: set[str]) -> dict |
     return next((r for r in sorted(releases, key=lambda r: r.get("releaseWeight") or 0)
                  if _norm(r["title"]) in names - tried and not r.get("fullSeason")
                  and all(ONLY_OLD.match(x) or x.startswith("Custom Formats") for x in _reasons(r))), None)
+
+
+def _whole_disc(r: dict) -> bool:
+    """A complete Blu-ray (a folder or an image) or a raw recording: allowed by a profile that takes any quality,
+    but no file that can take the place of this one."""
+    q = (r.get("quality") or {}).get("quality") or {}
+    return q.get("modifier") in ("brdisk", "rawhd") or q.get("name") in ("BR-DISK", "Raw-HD")
 
 
 def _resolution(x: dict) -> int:

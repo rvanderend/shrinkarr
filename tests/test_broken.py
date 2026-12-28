@@ -42,6 +42,11 @@ class Choose(unittest.TestCase):
         self.assertEqual(broken.same_again(rs, {"filmvc1"}, set())["title"], "Film VC1")
         self.assertIsNone(broken.same_again(rs, {"filmvc1"}, {"filmvc1"}))
 
+    def test_no_complete_disc(self):
+        disc = rel("a", 0, quality={"quality": {"name": "BR-DISK", "resolution": 1080, "modifier": "brdisk"}})
+        self.assertEqual(self.pick(disc, rel("b", 1)), "b")
+        self.assertIsNone(self.pick(disc))
+
     def test_no_4k_for_a_smaller_file(self):
         big, hd = rel("a", 0, quality={"quality": {"resolution": 2160}}), rel("b", 1, quality={"quality": {"resolution": 1080}})
         self.assertEqual(self.pick(big, hd), "b")
