@@ -76,6 +76,24 @@ class RealFile(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((end["state"], round(end["missing"])), ("damaged", 90))
 
 
+class LongerTrack(unittest.IsolatedAsyncioTestCase):
+    """A dub that is in the file twice, or with a lot of silence behind it."""
+    async def look(self, picture, *sound):
+        p = {"format": {"tags": {"SHRINKARR": "hevc_qsv q21"}}, "streams": [
+            {"index": 0, "codec_type": "video", "avg_frame_rate": "25/1", "width": 64, "height": 64},
+            *({"index": n, "codec_type": "audio", "tags": {"DURATION": f"00:{s // 60:02d}:{s % 60:02d}.0"}} for n, s in enumerate(sound, 1))]}
+        with mock.patch.object(media, "probe", mock.AsyncMock(return_value=p)), \
+                mock.patch.object(mkvindex, "keyframes", side_effect=mkvindex.NoIndex), \
+                mock.patch.object(recheck, "packet_times", mock.AsyncMock(return_value=times((0, picture)))):
+            return (await recheck.inspect("a.mkv"))["state"]
+
+    async def test_one_track_that_ends_with_the_picture_is_enough(self):
+        self.assertEqual(await self.look(600, 1200, 600), "ok")
+        self.assertEqual(await self.look(600, 1200), "damaged")
+        self.assertEqual(await self.look(300, 600, 600), "damaged")
+        self.assertEqual(await self.look(300, 600, 100), "damaged")  # a short extra track says nothing
+
+
 class Run(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

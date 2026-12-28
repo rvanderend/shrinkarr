@@ -861,6 +861,14 @@ async def job_broken(job_id: int):
     j = db.one("SELECT * FROM jobs WHERE id=? AND status='done'", (job_id,))
     if not j:
         raise HTTPException(404)
+    # Sonarr/Radarr can have put another version under the same name since: that one is not what this is about.
+    if not j["kept_path"] and os.path.exists(j["path"]):
+        try:
+            ours = media.mark_of(await media.probe(j["path"]))
+        except RuntimeError:
+            ours = True  # can't be read: broken indeed
+        if not ours:
+            raise HTTPException(409, tr("broken_other"))
     await _mark(j, {"kind": j["kind"], "fileId": j["file_id"]}, j["title"])
     return {"ok": True}
 

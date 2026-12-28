@@ -110,7 +110,11 @@ async def inspect(path: str) -> dict:
             return {"state": "ok"}
     except mkvindex.NoIndex:
         pass
-    return judge(await packet_times(path, vi["stream"]["index"]), audio_end, vi["fps"])
+    times = await packet_times(path, vi["stream"]["index"])
+    # One track that ends together with the picture is enough: the picture is complete then, and another track is
+    # just longer (a dub that is in there twice, for example).
+    end = max(times, default=0)
+    return judge(times, min((e for e in ends if 0 < e and abs(e - end) <= 60), default=audio_end), vi["fps"])
 
 
 async def _where(j: dict) -> str | None:

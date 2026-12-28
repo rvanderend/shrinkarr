@@ -12,7 +12,9 @@ from unittest import mock
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("WORK_DIR", tempfile.mkdtemp())
 
-from app import arr, auto, broken, config, db  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+
+from app import arr, auto, broken, config, db, main  # noqa: E402
 
 CUTOFF = "Existing file meets cutoff: SDTV"
 
@@ -150,6 +152,25 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b["state"], "none")
         self.assertGreater(b["next"], b["updated"] + 3600)
         self.assertTrue(self.path.exists())
+
+
+
+class FromTheHistory(unittest.IsolatedAsyncioTestCase):
+    async def test_not_a_newer_version_under_the_same_name(self):
+        path = Path(tempfile.mkdtemp()) / "Film.mkv"
+        path.write_bytes(b"x")
+        i = db.add_job(kind="movie", arr_id=1, file_id=10, title="Film", subtitle="", path=str(path), preset="balanced")
+        db.update_job(i, status="done")
+        for tags, marked in (({}, 0), ({"SHRINKARR": "hevc_qsv q21"}, 1)):
+            with mock.patch.object(main.media, "probe", mock.AsyncMock(return_value={"format": {"tags": tags}})), \
+                    mock.patch.object(main, "_mark", mock.AsyncMock()) as mark:
+                if marked:
+                    await main.job_broken(i)
+                else:
+                    with self.assertRaises(HTTPException) as e:
+                        await main.job_broken(i)
+                    self.assertEqual(e.exception.status_code, 409)
+                self.assertEqual(mark.await_count, marked)
 
 
 if __name__ == "__main__":
