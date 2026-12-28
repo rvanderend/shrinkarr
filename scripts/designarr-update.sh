@@ -10,8 +10,11 @@ mkdir -p "$dir"
 get() { gh api "repos/svdtoorren/designarr/contents/$1?ref=$v" -H "Accept: application/vnd.github.raw" > "$dir/$2.tmp" && mv "$dir/$2.tmp" "$dir/$2"; }
 get dist/designarr.css designarr.css
 get dist/designarr-media.css designarr-media.css
+get dist/designarr-calendar.css designarr-calendar.css
+get dist/designarr.js designarr.js
+get dist/designarr-calendar.js designarr-calendar.js
 get NOTICE NOTICE
 echo "${v#v}" > "$dir/VERSION"
 # new ?v= so browsers fetch the new files
-sed -i -E "s#(vendor/designarr/designarr(-media)?\.css\?v=)[0-9.]+#\1${v#v}#g" app/static/index.html
+sed -i -E "s#(vendor/designarr/designarr(-media|-calendar)?\.css\?v=)[0-9.]+#\1${v#v}#g" app/static/index.html
 echo "Designarr ${v#v} in $dir"

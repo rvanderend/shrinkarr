@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from . import arr, auth, auto, broken, config, db, encoders, gpu, media, recheck, rename
 from .i18n import tr
-from .worker import WORKER, in_window, storage_ok, writable
+from .worker import WORKER, forecast, in_window, storage_ok, writable
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -613,6 +613,24 @@ async def jobs():
             "bypass": bool(db.get_state("window_bypass")) and s["window_enabled"] and not in_window(s),
             "autoWindow": f"{s['auto_window_start']}–{s['auto_window_end']}", "forceVmaf": s["force_vmaf"],
             "measuring": list(FORCE_MEASURING), "measureWaiting": len(FORCE_WAITING)}
+
+
+@app.get("/api/calendar")
+async def calendar(start: float, end: float):
+    """The history between two moments, and what is still to come: when the queue gets to a file (an estimate)
+    and when a kept original is deleted. The browser sorts it into days, in its own time zone."""
+    if not 0 < end - start <= 100 * 86400:
+        raise HTTPException(400, "range")
+    s = db.get_settings()
+    history = db.q(f"SELECT {JOB_COLS} FROM jobs WHERE status NOT IN ('running','queued') AND NOT hidden "
+                   "AND finished >= ? AND finished < ? ORDER BY finished DESC", (start, end))
+    kept = db.q(f"SELECT {JOB_COLS} FROM jobs WHERE kept_path IS NOT NULL AND kept_until >= ? AND kept_until < ? "
+                "ORDER BY kept_until", (max(start, time.time()), end))
+    queue = db.q(f"SELECT {JOB_COLS} FROM jobs WHERE status IN ('running','queued') "
+                 "ORDER BY status='running' DESC, position") if end > time.time() else []
+    planned = await asyncio.to_thread(forecast, queue, s, end, bool(db.get_state("window_bypass")))
+    return {"history": history, "kept": kept, "planned": [j for j in planned if j["starts"] >= start],
+            "paused": s["paused"]}
 
 
 @app.post("/api/queue/start-now")

@@ -1,8 +1,9 @@
 // Shrinkarr web UI (no build step): library, detail panel, queue, history, login and routing.
 import {
   $, $$, esc, store, t, lang, bytes, dur, num, savePct, when, clock, collate, I, icon, api, post, put, toast,
-  events, stage, presetLabel,
+  events, stage, presetLabel, locale, drawer as panel,
 } from './util.js';
+import { calendar, isoDay, parseDay, nearDay } from './vendor/designarr/designarr-calendar.js';
 import { renderSettings } from './settings.js';
 import { renderWizard } from './wizard.js';
 
@@ -17,6 +18,7 @@ export const S = {
   selected: new Set(),
   jobs: null,
   detail: null,
+  day: null, // the day that is open in the panel, from the calendar
   doneCount: null,
   lastDone: null,
   setupDone: true,
@@ -500,9 +502,9 @@ async function openDetail(kind, id, preset) {
   const same = S.detail && S.detail.kind === kind && S.detail.id === id;
   if (!same) {
     drawer.innerHTML = `<div class="empty" style="padding-top:120px"><div class="spinner"></div></div>`;
-    S.detail = { kind, id, data: null, sel: null };
+    S.detail = { kind, id, data: null, sel: null, from: S.day }; S.day = null;
   }
-  drawer.hidden = false; $('#drawer-backdrop').hidden = false; document.body.style.overflow = 'hidden';
+  panel.open();
   try {
     const d = await api(`/api/item/${kind}/${id}?preset=${preset || S.preset || ''}`);
     if (!S.detail || S.detail.id !== id) return;
@@ -514,18 +516,18 @@ async function openDetail(kind, id, preset) {
     S.detail.sel = new Set(kept.length ? kept : open);
     renderDetail();
   } catch (e) {
-    drawer.innerHTML = `<button class="icon-btn close-btn" id="close-btn" aria-label="${t('common.close')}">${I.x}</button><div class="empty">${esc(e.message)}</div>`;
+    drawer.innerHTML = `<button class="icon-btn close-btn" id="close-btn" aria-label="${t('common.close')}">${I.x}</button><div class="empty">${esc(e.message)}<p>${dayBack()}</p></div>`;
     $('#close-btn').onclick = () => closeDrawer();
+    wireDayBack();
   }
 }
-function closeDrawer(nav = true) {
-  if ($('#drawer').hidden) return;
-  $('#drawer').hidden = true; $('#drawer-backdrop').hidden = true; document.body.style.overflow = '';
-  S.detail = null;
-  if (nav && location.hash.startsWith('#/item')) location.hash = '#/';
-}
-$('#drawer-backdrop').addEventListener('click', () => closeDrawer());
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+// The panel itself is Designarr's: it also closes with Escape and a click next to it.
+let closeNav = true;
+panel.onclose = () => {
+  S.detail = null; S.day = null;
+  if (closeNav && location.hash.startsWith('#/item')) location.hash = '#/';
+};
+function closeDrawer(nav = true) { closeNav = nav; panel.close(); closeNav = true; }
 
 function fileDetails(f) {
   const mbps = f.vbr ? num(f.vbr / 1e6, 1) + ' Mbps' : '–';
@@ -668,6 +670,7 @@ function renderDetail() {
           ${d.saved ? `<span class="badge">✓ ${t('tile.saved', { size: bytes(d.saved) })}</span>` : ''}</div></div>
     </div>
     <div class="drawer-body">
+      ${dayBack()}
       ${d.overview ? `<p class="overview" onclick="this.classList.toggle('open')">${esc(d.overview)}</p>` : ''}
       ${conv.length ? `
       <div class="card estimate">
@@ -693,6 +696,7 @@ function renderDetail() {
     </div>`;
 
   $('#close-btn').onclick = () => closeDrawer();
+  wireDayBack();
   $('#d-preset')?.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     openDetail(d.kind, d.id, b.dataset.v);
@@ -887,56 +891,87 @@ function drawQueue() {
 // ==========================================================================
 // History
 // ==========================================================================
+let cal = null;
+const historyView = () => store.get('historyView', 'calendar');
 async function renderHistory() {
-  $('#view').innerHTML = `<div id="h-root"><div class="empty"><div class="spinner"></div></div></div>`;
+  cal?.destroy(); cal = null;
+  $('#view').innerHTML = `<div id="h-top"></div><div id="h-broken"></div><div id="h-root"><div class="empty"><div class="spinner"></div></div></div>`;
+  $('#h-top').onclick = async (e) => {
+    const v = e.target.closest('[data-view]')?.dataset.view;
+    if (v && v !== historyView()) { store.set('historyView', v); renderHistory(); }
+    else if (e.target.closest('#clear-btn')) { try { await post('/api/jobs/clear'); await pollJobs(); } catch (err) { toast(err.message, 'bad'); } }
+  };
   await pollJobs();
 }
 function drawHistory() {
-  const root = $('#h-root'); if (!root || !S.jobs) return;
-  const J = S.jobs, sig = JSON.stringify([J.recent.map((j) => [j.id, j.status, j.stage, j.kept_path]), lang(), S.broken]);
-  if (root.dataset.sig === sig) return;
-  root.dataset.sig = sig;
-  const tt = J.totals;
-  const B = S.broken || [], isBroken = new Set(B.filter((b) => b.state !== 'replaced').map((b) => b.job_id));
-  root.innerHTML = `
+  const top = $('#h-top'), root = $('#h-root'); if (!root || !S.jobs) return;
+  const J = S.jobs, tt = J.totals, asCal = historyView() === 'calendar';
+  const recent = J.recent.map((j) => [j.id, j.status, j.stage, j.kept_path]);
+  const topSig = JSON.stringify([tt, lang(), asCal]);
+  if (top.dataset.sig !== topSig) {
+    top.dataset.sig = topSig;
+    top.innerHTML = `
     <div class="toolbar"><div><h1 class="page">${t('nav.history')}</h1></div><div class="spacer"></div>
+      <div class="seg" role="group" aria-label="${t('hist.view')}">${['calendar', 'list'].map((v) => `<button type="button" data-view="${v}" class="${v === historyView() ? 'on' : ''}" aria-pressed="${v === historyView()}">${t('hist.' + v)}</button>`).join('')}</div>
       <button class="btn ghost" id="clear-btn">${I.trash} ${t('hist.clear')}</button></div>
     <div class="stats">
       <div class="card stat feature"><div class="label">${t('hist.saved')}</div><div class="value num">${bytes(tt.saved)}</div>
         <div class="sub">${tt.before ? t('hist.smaller', { pct: savePct(tt.before, tt.before - tt.saved) }) : '&nbsp;'}</div></div>
       <div class="card stat"><div class="label">${t('hist.converted')}</div><div class="value num">${tt.n}</div><div class="sub">${t('hist.files')}</div></div>
       <div class="card stat"><div class="label">${t('hist.failed')}</div><div class="value num">${tt.failed}</div><div class="sub">${t('hist.kept')}</div></div>
-    </div>
-    ${B.length ? `<div class="card" style="margin-bottom:16px"><div style="padding:14px 16px 0"><h3 style="margin:0">${t('broken.title')}</h3><p class="help" style="margin:4px 0 0">${t('broken.help')}</p></div>${B.map((b) => `
+    </div>`;
+  }
+  drawBroken();
+  // The calendar also shows the queue: load it again when that changed, not for every percent of progress.
+  const sig = JSON.stringify([recent, lang(), S.broken, asCal && [J.paused, J.bypass, J.queue.map((j) => [j.id, j.status])]]);
+  if (root.dataset.sig === sig) return;
+  root.dataset.sig = sig;
+  if (asCal) { if (cal) cal.refresh(); else drawCalendar(root); return; }
+  root.innerHTML = J.recent.length ? `<div class="card">${J.recent.map((j) => historyRow(j)).join('')}</div>` : `<div class="empty">${I.inbox}<p>${t('hist.empty')}</p></div>`;
+  historyActions(root);
+}
+
+// The files marked as broken, and how far the new copy is: above the calendar and the list.
+function drawBroken() {
+  const el = $('#h-broken'), B = S.broken || [], sig = JSON.stringify([B, lang()]);
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.innerHTML = B.length ? `<div class="card" style="margin-bottom:16px"><div style="padding:14px 16px 0"><h3 style="margin:0">${t('broken.title')}</h3><p class="help" style="margin:4px 0 0">${t('broken.help')}</p></div>${B.map((b) => `
       <div class="list-row" style="display:block"><div style="min-width:0"><div class="t">${esc(b.title)} ${brokenBadge(b.state)}</div>
           <div class="s">${esc(b.subtitle)} · ${when(b.updated)}</div>
           ${b.note ? `<div class="s">${esc(b.note)}</div>` : ''}${b.message ? `<div class="s" style="overflow-wrap:anywhere">${esc(b.message)}</div>` : ''}</div>
         <div class="btns" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
           ${['marked', 'none'].includes(b.state) ? `<button class="btn sm" data-bsearch="${b.id}">${I.download} ${t('broken.search')}</button>` : ''}
-          ${['search', 'download'].includes(b.state) ? '' : `<button class="btn sm ghost" data-bdel="${b.id}">${t(b.state === 'replaced' ? 'broken.remove' : 'broken.unmark')}</button>`}</div></div>`).join('')}</div>` : ''}
-    ${J.recent.length ? `<div class="card">${J.recent.map((j) => `
-      <div class="list-row">
-        <div style="min-width:0"><div class="t">${esc(j.title)} ${statusBadge(j.status)} ${autoBadge(j)}</div>
+          ${['search', 'download'].includes(b.state) ? '' : `<button class="btn sm ghost" data-bdel="${b.id}">${t(b.state === 'replaced' ? 'broken.remove' : 'broken.unmark')}</button>`}</div></div>`).join('')}</div>` : '';
+  historyActions(el);
+}
+const isBroken = (j) => (S.broken || []).some((b) => b.job_id === j.id && b.state !== 'replaced');
+
+function historyRow(j, poster = false) {
+  return `
+      <div class="list-row ${poster ? 'with-poster' : ''}">${poster ? rowPoster(j) : ''}
+        <div style="min-width:0"><div class="t">${poster ? rowTitle(j) : esc(j.title)} ${statusBadge(j.status)} ${autoBadge(j)}</div>
           <div class="s">${esc(j.subtitle)} · ${when(j.finished)} · ${presetLabel(j.preset)}</div>
           ${j.message ? `<div class="s" style="color:${j.status === 'done' ? 'var(--good)' : j.status === 'failed' ? 'var(--bad)' : 'var(--muted)'}">${esc(j.message)}</div>` : ''}
           ${j.status === 'done' && j.kept_path && j.kept_until * 1000 > Date.now() ? `<div class="s">${t('hist.keptUntil', { date: when(j.kept_until) })}
             <button class="btn sm" data-undo="${j.id}" style="margin-left:6px">${I.retry} ${t('hist.undo')}</button></div>` : ''}
-          ${j.status === 'done' && !isBroken.has(j.id) ? `<div class="s"><button class="btn sm ghost" style="margin-left:-8px" data-jbroken="${j.id}">${t('broken.mark')}</button></div>` : ''}
+          ${j.status === 'done' && !isBroken(j) ? `<div class="s"><button class="btn sm ghost" style="margin-left:-8px" data-jbroken="${j.id}" data-title="${esc(`${j.title} ${j.subtitle}`)}">${t('broken.mark')}</button></div>` : ''}
           ${j.status === 'failed' && j.stage === 'damaged' ? `<div class="s" style="margin-top:6px"><button class="btn sm" data-redownload="${j.id}" data-app="${j.kind === 'movie' ? 'Radarr' : 'Sonarr'}">${I.download} ${t('hist.redownload')}</button></div>` : ''}</div>
         <div class="r">${j.status === 'done' ? `<span class="num">${bytes(j.size_before)} → <b>${bytes(j.size_after)}</b></span><br><span class="good num">−${bytes(j.size_before - j.size_after)}</span>` : ''}
           <div class="btns" style="margin-top:4px">
             ${!['done', 'redownload'].includes(j.status) ? `<button class="btn sm ghost" data-retry="${j.id}" title="${t('hist.retry')}" aria-label="${t('hist.retry')}">${I.retry}</button>` : ''}
             <button class="btn sm ghost" data-del="${j.id}" ${j.kept_path ? `data-kept="${esc(when(j.kept_until))}"` : ''} title="${t('hist.remove')}" aria-label="${t('hist.remove')}">${I.trash}</button></div></div>
         ${j.status === 'failed' && j.stage !== 'damaged' ? `<details data-log="${j.id}"><summary class="s" style="cursor:pointer">${t('hist.log')}</summary><pre class="log">${t('common.loading')}</pre></details>` : ''}
-      </div>`).join('')}</div>` : `<div class="empty">${I.inbox}<p>${t('hist.empty')}</p></div>`}`;
+      </div>`;
+}
+/** Wires the buttons and logs of historyRow() inside root. */
+function historyActions(root) {
   root.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     try {
-      if (b.id === 'clear-btn') await post('/api/jobs/clear');
-      else if (b.dataset.jbroken) {
-        const j = J.recent.find((x) => String(x.id) === b.dataset.jbroken);
-        if (!confirm(t('broken.confirm', { title: `${j.title} ${j.subtitle}` }))) return;
-        await post(`/api/jobs/${j.id}/broken`); toast(t('broken.marked'), 'good');
+      if (b.dataset.jbroken) {
+        if (!confirm(t('broken.confirm', { title: b.dataset.title }))) return;
+        await post(`/api/jobs/${b.dataset.jbroken}/broken`); toast(t('broken.marked'), 'good');
       }
       else if (b.dataset.bsearch) await post(`/api/broken/${b.dataset.bsearch}/search`);
       else if (b.dataset.bdel) await api(`/api/broken/${b.dataset.bdel}`, { method: 'DELETE' });
@@ -955,7 +990,7 @@ function drawHistory() {
         const r = await post(`/api/jobs/${b.dataset.redownload}/redownload`);
         toast(t(r.blocklisted ? 'hist.redownloadedOther' : 'hist.redownloaded', { app }), 'good');
         setTimeout(() => loadLibrary(), 25000);
-      }
+      } else return;
       await pollJobs();
     } catch (err) { toast(err.message, 'bad'); }
   };
@@ -964,6 +999,69 @@ function drawHistory() {
     const j = await api('/api/jobs/' + det.dataset.log);
     $('pre', det).textContent = j.log || t('hist.noLog'); det.dataset.loaded = 1;
   }));
+}
+
+// --- calendar: what was done, what the queue will do and which kept originals go ---------------
+const CAL_TONES = { planned: 'accent', done: 'good', failed: 'bad', expires: 'warn', skipped: '', reverted: '', redownload: '', cancelled: '' };
+let calDays = {};
+function drawCalendar(root) {
+  root.innerHTML = '<div id="cal"></div>';
+  cal = calendar($('#cal'), {
+    key: 'history', lang: locale(),
+    kinds: Object.fromEntries(Object.entries(CAL_TONES).map(([k, tone]) => [k, { tone, label: t('cal.' + k) }])),
+    load: async (from, to) => {
+      const end = parseDay(to); end.setDate(end.getDate() + 1);
+      const r = await api(`/api/calendar?start=${parseDay(from) / 1000}&end=${end / 1000}`), days = {};
+      const add = (ts, kind, j) => { ((days[isoDay(new Date(ts * 1000))] ||= {})[kind] ||= []).push(j); };
+      r.planned.forEach((j) => add(j.status === 'running' ? Date.now() / 1000 : j.starts, 'planned', j));
+      r.history.forEach((j) => add(j.finished, j.status, j));
+      r.kept.forEach((j) => add(j.kept_until, 'expires', j));
+      calDays = days;
+      if (S.day) drawDay();
+      return Object.fromEntries(Object.entries(days).map(([d, kinds]) => [d, Object.keys(CAL_TONES).filter((k) => kinds[k]).map((kind) =>
+        ({ kind, label: calLabel(kind, kinds[kind]), plan: kind === 'planned' || kind === 'expires' }))]));
+    },
+    onOpen: (day, kind) => openDay({ day, kind }),
+  });
+}
+// A title opened from a day has a way back to that day.
+const dayBack = () => (S.detail?.from ? `<button class="btn sm ghost" id="day-back">${I.back} ${esc(dayName(S.detail.from.day))}</button>` : '');
+function wireDayBack() { $('#day-back')?.addEventListener('click', () => openDay(S.detail.from)); }
+function openDay(day) { S.detail = null; S.day = day; panel.open(''); drawDay(); $('#drawer').scrollTop = 0; }
+function dayName(day) {
+  const s = parseDay(day).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
+  return s[0].toUpperCase() + s.slice(1);
+}
+const savedOf = (L) => L.reduce((s, j) => s + j.size_before - j.size_after, 0);
+const calLabel = (kind, L) => t('cal.n.' + kind, { n: L.length }) + (kind === 'done' ? ` · −${bytes(savedOf(L))}` : '');
+const rowPoster = (j) => `<img class="row-poster" src="${posterOf(j.kind, j.arr_id)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`;
+const rowTitle = (j) => `<button type="button" class="row-title" data-item="${j.kind === 'movie' ? 'movie' : 'series'}:${j.arr_id}">${esc(j.title)}</button>`;
+const plannedRow = (j) => `<div class="list-row with-poster">${rowPoster(j)}
+  <div style="min-width:0"><div class="t">${rowTitle(j)} ${j.status === 'running' ? statusBadge('running') : ''} ${autoBadge(j)}</div>
+    <div class="s">${esc(j.subtitle)} · ${presetLabel(j.preset)}${j.status === 'running' ? '' : ' · ' + t('cal.around', { time: clock(j.starts) })}</div></div>
+  <div class="r num">${bytes(j.size_before)} → <span class="good">~${bytes(j.est_size)}</span><br><span class="muted">~${dur(j.est_seconds)}</span></div></div>`;
+
+function drawDay() {
+  const { day, kind } = S.day, groups = calDays[day] || {}, kinds = Object.keys(CAL_TONES).filter((k) => groups[k]);
+  const pick = kinds.includes(kind) ? kind : null;
+  const near = nearDay(day), d = $('#drawer'), top = d.scrollTop;
+  d.innerHTML = `<div class="drawer-head"><h2>${esc(dayName(day))}${near ? ` <span class="muted day-near">${esc(near)}</span>` : ''}</h2>
+      <button class="icon-btn" data-close aria-label="${t('common.close')}">${I.x}</button></div>
+    <div class="drawer-body">
+      ${kinds.length > 1 ? `<div class="pills day-kinds" role="group" aria-label="${t('cal.show')}">${[null, ...kinds].map((k) => `<button type="button" data-kind="${k || ''}" class="${k === pick ? 'on' : ''}" aria-pressed="${k === pick}">${k ? t('cal.' + k) : t('cal.all')}</button>`).join('')}</div>` : ''}
+      ${kinds.filter((k) => !pick || k === pick).map((k) => `<div class="section-title">${esc(calLabel(k, groups[k]))}</div>
+        ${k === 'planned' ? `<p class="help">${t('cal.plannedHelp')}</p>` : k === 'expires' ? `<p class="help">${t('cal.expiresHelp')}</p>` : ''}
+        <div class="card">${groups[k].map((j) => (k === 'planned' ? plannedRow(j) : historyRow(j, true))).join('')}</div>`).join('')
+        || `<div class="empty">${I.clock}<p>${t('cal.nothing')}</p></div>`}
+    </div>`;
+  d.scrollTop = top;
+  $('[data-close]', d).onclick = () => closeDrawer();
+  const body = $('.drawer-body', d); historyActions(body);
+  body.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-kind]'), i = e.target.closest('[data-item]');
+    if (k) { S.day.kind = k.dataset.kind || null; drawDay(); d.scrollTop = 0; }
+    else if (i) { const [type, id] = i.dataset.item.split(':'); openDetail(type, +id); }
+  });
 }
 
 // ==========================================================================
